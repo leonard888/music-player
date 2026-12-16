@@ -271,6 +271,36 @@ class YouTubeMusicService:
         hits = self.search_tracks(query, limit=3)
         return hits[0] if hits else None
 
+    def get_radio_recommendations(self, video_id: str, limit: int = 25) -> List[Track]:
+        """Fetch YouTube Music Radio / Watch Playlist recommendations for a seed track."""
+        if not self._ytm or not video_id:
+            return []
+        raw_tracks: List[Dict] = []
+        for use_radio in (True, False):
+            try:
+                data = self._ytm.get_watch_playlist(
+                    videoId=video_id,
+                    limit=limit + 1,
+                    radio=use_radio,
+                )
+                raw_tracks = data.get("tracks") or []
+                if len(raw_tracks) > 1:
+                    break
+            except Exception:
+                continue
+
+        recs: List[Track] = []
+        seen = {video_id}
+        for item in raw_tracks:
+            track = self._parse_ytm_track(item)
+            if not track or track.source_uri in seen:
+                continue
+            seen.add(track.source_uri)
+            recs.append(track)
+            if len(recs) >= limit:
+                break
+        return recs
+
     def _base_ydl_opts(self, use_cookies: bool = True) -> Dict:
         opts: Dict = {
             "format": "bestaudio[acodec^=mp4a][abr>=200]/bestaudio[acodec=opus]/bestaudio/best",
@@ -419,6 +449,15 @@ class YouTubeMusicService:
             raise RuntimeError(f"Audio cache download failed: {last_exc}")
 
     @staticmethod
+    def _parse_duration_str(length_str: str) -> float:
+        parts = [p for p in str(length_str or "").strip().split(":") if p.isdigit()]
+        if len(parts) == 2:
+            return float(int(parts[0]) * 60 + int(parts[1]))
+        if len(parts) == 3:
+            return float(int(parts[0]) * 3600 + int(parts[1]) * 60 + int(parts[2]))
+        return 0.0
+
+    @staticmethod
     def _parse_ytm_track(item: Dict) -> Optional[Track]:
         vid = item.get("videoId")
         if not vid:
@@ -426,9 +465,11 @@ class YouTubeMusicService:
         artists = ", ".join(a.get("name", "") for a in (item.get("artists") or []) if a.get("name"))
         album_obj = item.get("album") or {}
         album = album_obj.get("name", "") if isinstance(album_obj, dict) else str(album_obj)
-        thumbs = item.get("thumbnails") or []
+        thumbs = item.get("thumbnails") or item.get("thumbnail") or []
         art = thumbs[-1].get("url", "") if thumbs else ""
         dur = float(item.get("duration_seconds") or 0.0)
+        if dur <= 0.0 and item.get("length"):
+            dur = YouTubeMusicService._parse_duration_str(item.get("length", ""))
         return Track(
             id=f"ytm:{vid}",
             title=item.get("title", "Unknown Track"),

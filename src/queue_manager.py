@@ -22,6 +22,8 @@ class PlaybackQueueManager:
         self.history: List[Tuple[Track, Optional[int]]] = []
         self.shuffle_enabled: bool = False
         self.repeat_mode: str = "off"
+        self.is_radio_mode: bool = False
+        self.queue_source_label: str = "Playlist"
 
     # ------------------------------------------------------------------ Playlist & Shuffle
     def set_playlist(
@@ -29,6 +31,8 @@ class PlaybackQueueManager:
         tracks: List[Track],
         start_index: int = 0,
         shuffle: Optional[bool] = None,
+        is_radio: bool = False,
+        source_label: str = "Playlist",
     ) -> Optional[Track]:
         """Load a playlist/track list and select the starting track."""
         if not tracks:
@@ -41,6 +45,8 @@ class PlaybackQueueManager:
             )
 
         self.original_queue = list(tracks)
+        self.is_radio_mode = bool(is_radio)
+        self.queue_source_label = source_label or ("Radio Mix" if is_radio else "Playlist")
         if shuffle is not None:
             self.shuffle_enabled = bool(shuffle)
 
@@ -59,6 +65,33 @@ class PlaybackQueueManager:
         self.current_track = self.queue[self.current_index]
         self.playing_from_up_next = False
         return self.current_track
+
+    def append_to_playlist_queue(self, tracks: List[Track]) -> int:
+        """Append recommended/radio tracks without interrupting current playback.
+
+        Returns the number of new unique tracks added.
+        """
+        existing_ids = {t.id for t in self.original_queue}
+        if self.current_track is not None:
+            existing_ids.add(self.current_track.id)
+
+        new_tracks: List[Track] = []
+        for t in tracks:
+            if t.id not in existing_ids:
+                existing_ids.add(t.id)
+                new_tracks.append(t)
+
+        if not new_tracks:
+            return 0
+
+        self.original_queue.extend(new_tracks)
+        if self.shuffle_enabled:
+            extra = list(new_tracks)
+            random.shuffle(extra)
+            self.queue.extend(extra)
+        else:
+            self.queue.extend(new_tracks)
+        return len(new_tracks)
 
     def shuffle_play(self, tracks: List[Track]) -> Optional[Track]:
         """Enable shuffle and immediately start playing a random track from the list."""

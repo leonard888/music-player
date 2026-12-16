@@ -155,6 +155,7 @@ class MainWindow(QMainWindow):
     status_toast_signal = Signal(str)
     playback_error_signal = Signal(str)
     track_ended_signal = Signal()
+    radio_tracks_loaded = Signal(int, list)
 
     def __init__(self) -> None:
         super().__init__()
@@ -198,6 +199,8 @@ class MainWindow(QMainWindow):
         self._precache_in_flight: set[str] = set()
         self._precache_worker_running: bool = False
         self._precache_pending_tracks: List[Track] = []
+        self._radio_generation: int = 0
+        self._radio_fetching: bool = False
 
         docs_dir = Path(__file__).resolve().parents[2] / "docs"
         self.sync_server = SyncCompanionServer(
@@ -228,6 +231,7 @@ class MainWindow(QMainWindow):
         self.status_toast_signal.connect(self._set_status)
         self.playback_error_signal.connect(self._handle_playback_error)
         self.track_ended_signal.connect(self._on_track_ended_auto)
+        self.radio_tracks_loaded.connect(self._on_radio_tracks_loaded)
 
         self._timer = QTimer(self)
         self._timer.setInterval(500)
@@ -1106,6 +1110,7 @@ class MainWindow(QMainWindow):
         list_widget: QListWidget,
         tracks: List[Track],
         pos: QPoint,
+        start_radio: bool = False,
     ) -> None:
         item = list_widget.itemAt(pos)
         if not item:
@@ -1116,11 +1121,14 @@ class MainWindow(QMainWindow):
         track = tracks[idx]
 
         menu = QMenu(self)
-        act_play = QAction("Play Now", self)
+        act_play = QAction("Play Now (Start Radio Mix)" if start_radio else "Play Now", self)
         act_next = QAction("Play Next (Outside Playlist)", self)
         act_append = QAction("Add to End of Up Next", self)
 
-        act_play.triggered.connect(lambda: self.play_queue(tracks, idx))
+        if start_radio:
+            act_play.triggered.connect(lambda: self.play_search_track_with_radio(track))
+        else:
+            act_play.triggered.connect(lambda: self.play_queue(tracks, idx))
         act_next.triggered.connect(lambda: self.queue_play_next(track))
         act_append.triggered.connect(lambda: self.queue_add_to_up_next(track))
 
@@ -1131,7 +1139,7 @@ class MainWindow(QMainWindow):
         menu.exec(list_widget.mapToGlobal(pos))
 
     def _on_search_context_menu(self, pos: QPoint) -> None:
-        self._show_track_context_menu(self.track_list, self.search_tracks, pos)
+        self._show_track_context_menu(self.track_list, self.search_tracks, pos, start_radio=True)
 
     def _on_playlist_context_menu(self, pos: QPoint) -> None:
         self._show_track_context_menu(self.playlist_tracks_list, self.playlist_tracks, pos)
@@ -1142,7 +1150,7 @@ class MainWindow(QMainWindow):
     def _on_track_double_click(self, _item) -> None:
         idx = self.track_list.currentRow()
         if 0 <= idx < len(self.search_tracks):
-            self.play_queue(self.search_tracks, idx)
+            self.play_search_track_with_radio(self.search_tracks[idx])
 
     def _on_playlist_track_double_click(self, _item) -> None:
         idx = self.playlist_tracks_list.currentRow()
@@ -1205,10 +1213,16 @@ class MainWindow(QMainWindow):
 
         upcoming = self.qm.upcoming_playlist_tracks()
         shuf_tag = "  (SHUFFLED)" if self.qm.shuffle_enabled else ""
-        self.playlist_queue_lbl.setText(f"NEXT IN PLAYLIST ({len(upcoming)}){shuf_tag}")
+        src_hdr = self.qm.queue_source_label.upper()
+        self.playlist_queue_lbl.setText(f"NEXT IN {src_hdr} ({len(upcoming)}){shuf_tag}")
         self.playlist_queue_list.clear()
         if not upcoming:
-            empty_pl = QListWidgetItem("End of current playlist.")
+            empty_msg = (
+                "Building Radio recommendations..."
+                if self.qm.is_radio_mode and self._radio_fetching
+                else "End of current queue."
+            )
+            empty_pl = QListWidgetItem(empty_msg)
             empty_pl.setFlags(Qt.NoItemFlags)
             self.playlist_queue_list.addItem(empty_pl)
         else:
@@ -1244,9 +1258,54 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------------ Playback
     def play_queue(self, tracks: List[Track], start_index: int = 0) -> None:
-        track = self.qm.set_playlist(tracks, start_index=start_index)
+        self._radio_generation += 1
+        self._radio_fetching = False
+        label = self._active_playlist_name or "Playlist"
+        track = self.qm.set_playlist(tracks, start_index=start_index, is_radio=False, source_label=label)
         if track:
             self._play_track(track)
+
+    def play_search_track_with_radio(self, track: Track) -> None:
+        """Play a searched track and automatically build a YouTube Music Radio queue from it."""
+        self._radio_generation += 1
+        radio_gen = self._radio_generation
+        self.qm.set_playlist(
+            [track],
+            start_index=0,
+            is_radio=True,
+            source_label=f"Radio · {track.title}",
+        )
+        self._play_track(track)
+        self._fetch_radio_for_track(track, radio_gen)
+
+    def _fetch_radio_for_track(self, seed_track: Track, radio_gen: int) -> None:
+        if seed_track.source != "ytm" or not seed_track.source_uri:
+            return
+        self._radio_fetching = True
+        self._refresh_queue_view()
+
+        def _worker():
+            try:
+                recs = self.ytm.get_radio_recommendations(seed_track.source_uri, limit=25)
+                self.radio_tracks_loaded.emit(radio_gen, recs)
+            except Exception:
+                self.radio_tracks_loaded.emit(radio_gen, [])
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _on_radio_tracks_loaded(self, radio_gen: int, tracks: List[Track]) -> None:
+        if radio_gen != self._radio_generation:
+            return
+        self._radio_fetching = False
+        if not self.qm.is_radio_mode or not tracks:
+            self._refresh_queue_view()
+            return
+        added = self.qm.append_to_playlist_queue(tracks)
+        self._refresh_queue_view()
+        if added > 0:
+            self._schedule_precache_upcoming()
+            self._set_status(f"Radio Mix ready: +{added} recommended tracks")
+            self._broadcast_soon()
 
     def queue_play_next(self, track: Track) -> None:
         start_now = self.qm.add_play_next(track)
@@ -1330,6 +1389,16 @@ class MainWindow(QMainWindow):
         self._cache_fallback_tried_for = ""
         self._refresh_queue_view()
         self._schedule_precache_upcoming()
+
+        # Endless Radio: auto-extend recommendations when approaching the end of a Radio Mix
+        if (
+            self.qm.is_radio_mode
+            and not self.qm.playing_from_up_next
+            and not self._radio_fetching
+            and len(self.qm.upcoming_playlist_tracks()) <= 2
+            and len(self.qm.original_queue) > 1
+        ):
+            self._fetch_radio_for_track(track, self._radio_generation)
 
         if track.artwork_url:
             threading.Thread(target=self._fetch_artwork, args=(track.artwork_url,), daemon=True).start()
