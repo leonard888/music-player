@@ -13,6 +13,7 @@ for bin_name in ("libmpv-2.dll", "mpv-2.dll", "qjs.exe"):
 
 datas = [
     ("docs", "docs"),
+    ("assets", "assets"),
 ] + collect_data_files("ytmusicapi")
 
 extra_hidden = []

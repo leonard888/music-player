@@ -128,21 +128,21 @@ def build_material3_qss(mode: str = "dark", accent: str = "#7B61FF") -> str:
     QWidget#MainCanvas {{
         background: {canvas_bg};
         color: {text};
-        font-family: "Google Sans", "Segoe UI Variable Text", "Segoe UI", sans-serif;
+        font-family: "Inter", "Segoe UI", "Helvetica Neue", Arial, sans-serif;
         font-size: 13px;
     }}
 
     QStackedWidget, QStackedWidget > QWidget {{
         background: transparent;
         color: {text};
-        font-family: "Google Sans", "Segoe UI Variable Text", "Segoe UI", sans-serif;
+        font-family: "Inter", "Segoe UI", "Helvetica Neue", Arial, sans-serif;
         font-size: 13px;
     }}
 
     QLabel, QCheckBox {{
         background: transparent;
         color: {text};
-        font-family: "Google Sans", "Segoe UI Variable Text", "Segoe UI", sans-serif;
+        font-family: "Inter", "Segoe UI", "Helvetica Neue", Arial, sans-serif;
     }}
 
     QFrame#NavRail {{
@@ -332,9 +332,9 @@ def build_material3_qss(mode: str = "dark", accent: str = "#7B61FF") -> str:
         background-color: rgba(154, 174, 255, 0.08);
         color: {text_muted};
         border: 1px solid {border};
-        border-radius: 15px;
-        min-height: 30px;
-        max-height: 30px;
+        border-radius: 16px;
+        min-height: 32px;
+        max-height: 32px;
         padding: 0px 12px;
         font-size: 12px;
         font-weight: 600;
@@ -353,14 +353,14 @@ def build_material3_qss(mode: str = "dark", accent: str = "#7B61FF") -> str:
     }}
 
     QPushButton#RowActionBtn {{
-        background-color: rgba(154, 174, 255, 0.08);
-        color: {text_muted};
-        border: 1px solid rgba(154, 174, 255, 0.16);
-        border-radius: 13px;
-        min-height: 26px;
-        max-height: 26px;
-        padding: 0px 10px;
-        font-size: 11px;
+        background-color: rgba(154, 174, 255, 0.10);
+        color: {text};
+        border: 1px solid rgba(154, 174, 255, 0.22);
+        border-radius: 14px;
+        min-height: 28px;
+        max-height: 28px;
+        padding: 0px 12px;
+        font-size: 11.5px;
         font-weight: 600;
     }}
 
@@ -538,7 +538,7 @@ def build_material3_qss(mode: str = "dark", accent: str = "#7B61FF") -> str:
     }}
 
     QListWidget::item {{
-        padding: 11px 16px;
+        padding: 6px 10px;
         margin: 2px 0px;
         border-radius: 14px;
         border: 1px solid transparent;

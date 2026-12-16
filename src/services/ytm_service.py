@@ -14,8 +14,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -71,6 +73,9 @@ class YouTubeMusicService:
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         self._ytm: Optional[YTMusic] = None
         self._stream_cache: Dict[str, Tuple[str, float, Dict]] = {}
+        self._locks_guard = threading.Lock()
+        self._download_locks: Dict[str, threading.Lock] = {}
+        self.direct_stream_blocked: bool = False
         self.last_error: str = ""
         self._is_authenticated: bool = False
         self._init_client()
@@ -282,11 +287,50 @@ class YouTubeMusicService:
             opts["cookiefile"] = str(self.cookies_path)
         return opts
 
+    def _get_video_lock(self, video_id: str) -> threading.Lock:
+        with self._locks_guard:
+            lock = self._download_locks.get(video_id)
+            if lock is None:
+                lock = threading.Lock()
+                self._download_locks[video_id] = lock
+            return lock
+
     def get_cached_audio_path(self, video_id: str) -> Optional[Path]:
         for p in self.cache_dir.glob(f"{video_id}.*"):
             if p.is_file() and p.stat().st_size > 16384 and p.suffix.lower() not in (".part", ".ytdl"):
+                try:
+                    os.utime(p, None)
+                except OSError:
+                    pass
                 return p
         return None
+
+    def is_cached(self, video_id: str) -> bool:
+        return self.get_cached_audio_path(video_id) is not None
+
+    def _prune_cache(self, max_bytes: int = 1024 * 1024 * 1024) -> None:
+        """Keep local audio cache under max_bytes (default 1 GiB) using LRU eviction."""
+        try:
+            files = [
+                p
+                for p in self.cache_dir.iterdir()
+                if p.is_file() and p.suffix.lower() not in (".part", ".ytdl")
+            ]
+            total = sum(p.stat().st_size for p in files)
+            if total <= max_bytes:
+                return
+            files.sort(key=lambda p: p.stat().st_mtime)
+            for p in files:
+                if total <= max_bytes * 0.85:
+                    break
+                try:
+                    sz = p.stat().st_size
+                    p.unlink(missing_ok=True)
+                    total -= sz
+                except OSError:
+                    pass
+        except Exception:
+            pass
 
     def resolve_highest_bitrate_stream(self, video_id: str) -> Tuple[str, Dict]:
         """Resolve highest-bitrate stream URL (or return already-cached local audio path)."""
@@ -294,6 +338,19 @@ class YouTubeMusicService:
         if cached_file:
             return str(cached_file), {
                 "codec": cached_file.suffix.lstrip(".").upper(),
+                "bitrate_kbps": 0,
+                "sample_rate_hz": 48000,
+                "http_headers": {},
+                "duration_sec": 0.0,
+                "is_local_cache": True,
+            }
+
+        # If direct streaming was already blocked (HTTP 403) in this session, go straight to local cache
+        # to avoid the wasted remote-probe -> 403 -> retry delay.
+        if self.direct_stream_blocked:
+            local_path = self.download_audio_to_cache(video_id)
+            return str(local_path), {
+                "codec": local_path.suffix.lstrip(".").upper(),
                 "bitrate_kbps": 0,
                 "sample_rate_hz": 48000,
                 "http_headers": {},
@@ -334,29 +391,32 @@ class YouTubeMusicService:
         raise RuntimeError(f"Could not extract YouTube stream: {last_exc}")
 
     def download_audio_to_cache(self, video_id: str) -> Path:
-        """Bulletproof fallback: let yt-dlp fetch the audio stream directly to local cache for libmpv."""
-        existing = self.get_cached_audio_path(video_id)
-        if existing:
-            return existing
+        """Thread-safe local audio cache download via yt-dlp (deduplicated per video_id)."""
+        lock = self._get_video_lock(video_id)
+        with lock:
+            existing = self.get_cached_audio_path(video_id)
+            if existing:
+                return existing
 
-        url = f"https://www.youtube.com/watch?v={video_id}"
-        out_tmpl = str(self.cache_dir / f"{video_id}.%(ext)s")
-        last_exc: Optional[Exception] = None
+            url = f"https://www.youtube.com/watch?v={video_id}"
+            out_tmpl = str(self.cache_dir / f"{video_id}.%(ext)s")
+            last_exc: Optional[Exception] = None
 
-        attempts = [True, False] if self.cookies_path.exists() else [False]
-        for use_cookies in attempts:
-            try:
-                opts = self._base_ydl_opts(use_cookies=use_cookies)
-                opts["outtmpl"] = out_tmpl
-                with yt_dlp.YoutubeDL(opts) as ydl:
-                    ydl.download([url])
-                found = self.get_cached_audio_path(video_id)
-                if found:
-                    return found
-            except Exception as exc:
-                last_exc = exc
+            attempts = [True, False] if self.cookies_path.exists() else [False]
+            for use_cookies in attempts:
+                try:
+                    opts = self._base_ydl_opts(use_cookies=use_cookies)
+                    opts["outtmpl"] = out_tmpl
+                    with yt_dlp.YoutubeDL(opts) as ydl:
+                        ydl.download([url])
+                    found = self.get_cached_audio_path(video_id)
+                    if found:
+                        self._prune_cache()
+                        return found
+                except Exception as exc:
+                    last_exc = exc
 
-        raise RuntimeError(f"Audio cache download failed: {last_exc}")
+            raise RuntimeError(f"Audio cache download failed: {last_exc}")
 
     @staticmethod
     def _parse_ytm_track(item: Dict) -> Optional[Track]:

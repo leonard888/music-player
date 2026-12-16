@@ -104,8 +104,9 @@ class TrackRowWidget(QWidget):
         super().__init__()
         self.setAttribute(Qt.WA_TranslucentBackground)
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(6, 4, 6, 4)
-        lay.setSpacing(10)
+        lay.setContentsMargins(10, 6, 10, 6)
+        lay.setSpacing(12)
+        lay.setAlignment(Qt.AlignVCenter)
 
         text_col = QVBoxLayout()
         text_col.setContentsMargins(0, 0, 0, 0)
@@ -141,7 +142,7 @@ class TrackRowWidget(QWidget):
             btn.setCursor(Qt.PointingHandCursor)
             btn.setFocusPolicy(Qt.NoFocus)
             btn.clicked.connect(lambda _=False: on_action())
-            lay.addWidget(btn)
+            lay.addWidget(btn, 0, Qt.AlignVCenter)
 
 
 class MainWindow(QMainWindow):
@@ -193,6 +194,10 @@ class MainWindow(QMainWindow):
         self._play_generation: int = 0
         self._last_is_playing_icon: Optional[bool] = None
         self._pre_queue_page_idx: int = 0
+        self._precache_lock = threading.Lock()
+        self._precache_in_flight: set[str] = set()
+        self._precache_worker_running: bool = False
+        self._precache_pending_tracks: List[Track] = []
 
         docs_dir = Path(__file__).resolve().parents[2] / "docs"
         self.sync_server = SyncCompanionServer(
@@ -1007,7 +1012,7 @@ class MainWindow(QMainWindow):
         list_widget.clear()
         for t in tracks:
             item = QListWidgetItem()
-            item.setSizeHint(QSize(0, 56))
+            item.setSizeHint(QSize(0, 62))
             dur = _fmt_time(t.duration_sec) if t.duration_sec else ""
             row = TrackRowWidget(
                 title=t.title,
@@ -1186,7 +1191,7 @@ class MainWindow(QMainWindow):
         else:
             for idx, t in enumerate(self.qm.up_next):
                 item = QListWidgetItem()
-                item.setSizeHint(QSize(0, 54))
+                item.setSizeHint(QSize(0, 60))
                 dur = _fmt_time(t.duration_sec) if t.duration_sec else ""
                 row = TrackRowWidget(
                     title=t.title,
@@ -1250,6 +1255,7 @@ class MainWindow(QMainWindow):
         else:
             self._set_status(f"Playing next: {track.title} ({len(self.qm.up_next)} in Up Next)")
             self._refresh_queue_view()
+            self._schedule_precache_upcoming()
             self._broadcast_soon()
 
     def queue_add_to_up_next(self, track: Track) -> None:
@@ -1259,7 +1265,59 @@ class MainWindow(QMainWindow):
         else:
             self._set_status(f"Added to Up Next: {track.title} ({len(self.qm.up_next)} queued)")
             self._refresh_queue_view()
+            self._schedule_precache_upcoming()
             self._broadcast_soon()
+
+    def _schedule_precache_upcoming(self, lookahead: int = 2) -> None:
+        """Silently pre-download the next upcoming tracks into local cache for instant transitions."""
+        candidates: List[Track] = []
+        for t in self.qm.up_next:
+            if len(candidates) >= lookahead:
+                break
+            candidates.append(t)
+        for t in self.qm.upcoming_playlist_tracks():
+            if len(candidates) >= lookahead:
+                break
+            if all(c.id != t.id for c in candidates):
+                candidates.append(t)
+
+        if not candidates:
+            return
+
+        with self._precache_lock:
+            self._precache_pending_tracks = candidates
+            if self._precache_worker_running:
+                return
+            self._precache_worker_running = True
+
+        def _worker():
+            while True:
+                with self._precache_lock:
+                    if not self._precache_pending_tracks:
+                        self._precache_worker_running = False
+                        return
+                    t = self._precache_pending_tracks.pop(0)
+
+                try:
+                    if t.source == "local":
+                        continue
+                    if self.local_lib.match_local_lossless(t.title, t.artist):
+                        continue
+                    vid = t.source_uri
+                    if t.source == "spotify":
+                        match = self.ytm.find_best_match(t.title, t.artist)
+                        if not match:
+                            continue
+                        vid = match.source_uri
+                        t.source_uri = vid
+                        t.source = "ytm"
+                    if not vid or self.ytm.is_cached(vid):
+                        continue
+                    self.ytm.download_audio_to_cache(vid)
+                except Exception:
+                    pass
+
+        threading.Thread(target=_worker, daemon=True).start()
 
     def _play_track(self, track: Track) -> None:
         self._play_generation += 1
@@ -1271,6 +1329,7 @@ class MainWindow(QMainWindow):
         self._active_video_id = ""
         self._cache_fallback_tried_for = ""
         self._refresh_queue_view()
+        self._schedule_precache_upcoming()
 
         if track.artwork_url:
             threading.Thread(target=self._fetch_artwork, args=(track.artwork_url,), daemon=True).start()
@@ -1348,7 +1407,8 @@ class MainWindow(QMainWindow):
         gen = self._play_generation
         if vid and self._cache_fallback_tried_for != vid:
             self._cache_fallback_tried_for = vid
-            self._set_status("Direct stream blocked — buffering track locally via yt-dlp...")
+            self.ytm.direct_stream_blocked = True
+            self._set_status("Buffering track locally via yt-dlp...")
 
             def _cache_and_play():
                 try:
@@ -1397,6 +1457,7 @@ class MainWindow(QMainWindow):
         enabled = self.qm.toggle_shuffle()
         self._update_shuffle_repeat_ui()
         self._refresh_queue_view()
+        self._schedule_precache_upcoming()
         self._set_status("Playlist Shuffle: On" if enabled else "Playlist Shuffle: Off")
         self._broadcast_soon()
 
@@ -1452,6 +1513,16 @@ class MainWindow(QMainWindow):
             self.vol_slider.setValue(self._muted_prev_volume or 35)
 
     def _on_volume_change(self, val: int) -> None:
+        # If the user explicitly drags the volume slider or mutes while Bit-Perfect Volume Lock
+        # is active, automatically unlock it so in-app volume control always responds immediately.
+        if self.config.settings.bit_perfect_volume_lock and val != 100:
+            self.config.settings.bit_perfect_volume_lock = False
+            self.engine.bit_perfect_volume_lock = False
+            self.vol_lock_chk.blockSignals(True)
+            self.vol_lock_chk.setChecked(False)
+            self.vol_lock_chk.blockSignals(False)
+            self.config.save()
+            self._set_status("In-app volume active (Bit-Perfect Volume Lock off)")
         self.engine.set_volume(val)
         self._update_volume_icon()
         if not (self.config.settings.wasapi_exclusive and self.config.settings.bit_perfect_volume_lock):

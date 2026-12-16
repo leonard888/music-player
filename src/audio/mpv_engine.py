@@ -367,6 +367,10 @@ class WasapiAudioEngine:
 
         if self.effective_exclusive and self.bit_perfect_volume_lock:
             self._player.volume = 100
+            self._player.mute = False
+        else:
+            self._player.volume = self._volume
+            self._player.mute = (self._volume == 0)
         self._player.pause = False
         self._player.play(media_url_or_path)
         self._is_playing = True
@@ -409,7 +413,11 @@ class WasapiAudioEngine:
             vol = 100
         self._volume = vol
         if self._player:
-            self._player.volume = vol
+            try:
+                self._player.mute = (vol == 0)
+                self._player.volume = vol
+            except Exception:
+                pass
 
     @property
     def volume(self) -> int:
