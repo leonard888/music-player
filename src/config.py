@@ -27,6 +27,7 @@ class AppSettings:
     bit_perfect_volume_lock: bool = False
     gapless_playback: bool = True
     preferred_stream_quality: str = "highest"
+    volume: int = 35
 
     # UI / Gemini Midnight Blue-Purple Theme
     theme_mode: str = "dark"

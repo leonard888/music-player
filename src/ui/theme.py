@@ -262,6 +262,178 @@ def build_material3_qss(mode: str = "dark", accent: str = "#7B61FF") -> str:
         border: 1px solid {border_strong};
     }}
 
+    QPushButton#PlayCircleBtn {{
+        background: {primary_grad};
+        color: #FFFFFF;
+        border: 1px solid rgba(255, 255, 255, 0.22);
+        border-radius: 23px;
+        min-width: 46px;
+        max-width: 46px;
+        min-height: 46px;
+        max-height: 46px;
+        padding: 0px;
+    }}
+
+    QPushButton#PlayCircleBtn:hover {{
+        background: {primary_grad_hover};
+        border: 1px solid rgba(255, 255, 255, 0.36);
+    }}
+
+    QPushButton#PlayCircleBtn:pressed {{
+        background: {primary_grad_pressed};
+    }}
+
+    QPushButton#TransportBtn {{
+        background-color: rgba(154, 174, 255, 0.08);
+        color: {text};
+        border: 1px solid rgba(154, 174, 255, 0.14);
+        border-radius: 18px;
+        min-width: 36px;
+        max-width: 36px;
+        min-height: 36px;
+        max-height: 36px;
+        padding: 0px;
+    }}
+
+    QPushButton#TransportBtn:hover {{
+        background-color: {surface_hover};
+        border: 1px solid {border_strong};
+    }}
+
+    QPushButton#TransportBtn:pressed {{
+        background-color: rgba({r}, {g}, {b}, 0.28);
+    }}
+
+    QPushButton#IconToggleBtn {{
+        background-color: transparent;
+        color: {text_muted};
+        border: 1px solid transparent;
+        border-radius: 17px;
+        min-width: 34px;
+        max-width: 34px;
+        min-height: 34px;
+        max-height: 34px;
+        padding: 0px;
+    }}
+
+    QPushButton#IconToggleBtn:hover {{
+        background-color: rgba(138, 180, 248, 0.14);
+        border: 1px solid rgba(138, 180, 248, 0.20);
+        color: {text};
+    }}
+
+    QPushButton#IconToggleBtn[active="true"] {{
+        background: {nav_active_bg};
+        border: 1px solid rgba(138, 180, 248, 0.42);
+        color: {nav_active_text};
+    }}
+
+    QPushButton#QueuePillBtn {{
+        background-color: rgba(154, 174, 255, 0.08);
+        color: {text_muted};
+        border: 1px solid {border};
+        border-radius: 15px;
+        min-height: 30px;
+        max-height: 30px;
+        padding: 0px 12px;
+        font-size: 12px;
+        font-weight: 600;
+    }}
+
+    QPushButton#QueuePillBtn:hover {{
+        background-color: {surface_hover};
+        border: 1px solid {border_strong};
+        color: {text};
+    }}
+
+    QPushButton#QueuePillBtn[active="true"] {{
+        background: {nav_active_bg};
+        border: 1px solid rgba(138, 180, 248, 0.42);
+        color: {nav_active_text};
+    }}
+
+    QPushButton#RowActionBtn {{
+        background-color: rgba(154, 174, 255, 0.08);
+        color: {text_muted};
+        border: 1px solid rgba(154, 174, 255, 0.16);
+        border-radius: 13px;
+        min-height: 26px;
+        max-height: 26px;
+        padding: 0px 10px;
+        font-size: 11px;
+        font-weight: 600;
+    }}
+
+    QPushButton#RowActionBtn:hover {{
+        background: {nav_active_bg};
+        border: 1px solid rgba(138, 180, 248, 0.45);
+        color: {text};
+    }}
+
+    QPushButton#RowDangerBtn {{
+        background-color: transparent;
+        color: {text_muted};
+        border: 1px solid transparent;
+        border-radius: 13px;
+        min-width: 26px;
+        max-width: 26px;
+        min-height: 26px;
+        max-height: 26px;
+        padding: 0px;
+        font-size: 13px;
+        font-weight: 600;
+    }}
+
+    QPushButton#RowDangerBtn:hover {{
+        background-color: rgba(255, 107, 129, 0.20);
+        border: 1px solid rgba(255, 107, 129, 0.45);
+        color: #FFB4BE;
+    }}
+
+    QLabel#TrackTitle {{
+        font-size: 13px;
+        font-weight: 600;
+        color: {text};
+    }}
+
+    QLabel#TrackMeta {{
+        font-size: 11.5px;
+        color: {text_muted};
+    }}
+
+    QLabel#TrackDur {{
+        font-size: 11.5px;
+        color: {text_muted};
+        padding-right: 4px;
+    }}
+
+    QLabel#SectionLabel {{
+        font-size: 12px;
+        font-weight: 700;
+        color: {badge_text};
+        letter-spacing: 0.4px;
+        padding-top: 4px;
+    }}
+
+    QMenu {{
+        background-color: #151930;
+        color: {text};
+        border: 1px solid {border_strong};
+        border-radius: 12px;
+        padding: 6px;
+    }}
+
+    QMenu::item {{
+        padding: 8px 18px;
+        border-radius: 8px;
+        font-size: 12.5px;
+    }}
+
+    QMenu::item:selected {{
+        background: {nav_active_bg};
+        color: {nav_active_text};
+    }}
+
     QPushButton#NavBtn {{
         background-color: transparent;
         color: {text_muted};

@@ -1,15 +1,15 @@
-"""Gemini-inspired Dark Blue-Purple Material 3 main window for AuraPlayer Desktop v2.1."""
+"""Gemini-inspired Dark Blue-Purple Material 3 main window for AuraPlayer Desktop v2.2."""
 from __future__ import annotations
 
 import threading
 import time
 import urllib.parse
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 import requests
-from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QPainter, QPainterPath, QPixmap
+from PySide6.QtCore import QPoint, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QAction, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -22,8 +22,10 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QPushButton,
+    QSizePolicy,
     QSlider,
     QStackedWidget,
     QVBoxLayout,
@@ -33,12 +35,29 @@ from PySide6.QtWidgets import (
 from src.audio.mpv_engine import WasapiAudioEngine
 from src.config import ConfigManager
 from src.models import PlaybackSnapshot, Playlist, Track
+from src.queue_manager import PlaybackQueueManager
 from src.services.local_library import LocalLibraryService
 from src.services.spotify_service import SpotifyService
 from src.services.ytm_service import YouTubeMusicService
 from src.sync.server import SyncCompanionServer
 from src.sync.tunnel import QuickTunnelManager
 from src.ui.auth_dialogs import SpotifyLoginDialog, YouTubeMusicLoginDialog
+from src.ui.icons import (
+    icon_broadcast,
+    icon_disc,
+    icon_music_note,
+    icon_next,
+    icon_pause,
+    icon_play,
+    icon_play_next,
+    icon_prev,
+    icon_queue,
+    icon_repeat,
+    icon_search,
+    icon_shuffle,
+    icon_sliders,
+    icon_volume,
+)
 from src.ui.theme import (
     apply_windows_titlebar_theme,
     build_material3_qss,
@@ -69,19 +88,77 @@ def _rounded_pixmap(pix: QPixmap, size: int = 64, radius: int = 14) -> QPixmap:
     return out
 
 
+class TrackRowWidget(QWidget):
+    """Polished two-line track row with duration and a one-click Play Next action."""
+
+    def __init__(
+        self,
+        title: str,
+        subtitle: str,
+        duration_text: str = "",
+        action_label: str = "Play Next",
+        on_action: Optional[Callable[[], None]] = None,
+        action_icon_color: str = "#C7D6FF",
+        is_remove: bool = False,
+    ) -> None:
+        super().__init__()
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(6, 4, 6, 4)
+        lay.setSpacing(10)
+
+        text_col = QVBoxLayout()
+        text_col.setContentsMargins(0, 0, 0, 0)
+        text_col.setSpacing(2)
+
+        t_lbl = QLabel(title)
+        t_lbl.setObjectName("TrackTitle")
+        t_lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        m_lbl = QLabel(subtitle)
+        m_lbl.setObjectName("TrackMeta")
+        m_lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        text_col.addWidget(t_lbl)
+        text_col.addWidget(m_lbl)
+
+        lay.addLayout(text_col, 1)
+
+        if duration_text:
+            d_lbl = QLabel(duration_text)
+            d_lbl.setObjectName("TrackDur")
+            lay.addWidget(d_lbl)
+
+        if on_action is not None:
+            if is_remove:
+                btn = QPushButton("×")
+                btn.setObjectName("RowDangerBtn")
+                btn.setToolTip("Remove from Up Next")
+            else:
+                btn = QPushButton(f" {action_label}")
+                btn.setObjectName("RowActionBtn")
+                btn.setIcon(icon_play_next(14, action_icon_color))
+                btn.setIconSize(QSize(14, 14))
+                btn.setToolTip("Play this track next (outside current playlist)")
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.setFocusPolicy(Qt.NoFocus)
+            btn.clicked.connect(lambda _=False: on_action())
+            lay.addWidget(btn)
+
+
 class MainWindow(QMainWindow):
-    tracks_loaded = Signal(list)
+    search_tracks_loaded = Signal(list)
+    playlist_tracks_loaded = Signal(list)
     playlists_loaded = Signal(list)
     artwork_loaded = Signal(bytes)
     remote_command_signal = Signal(str, dict)
     tunnel_url_signal = Signal(str)
     status_toast_signal = Signal(str)
     playback_error_signal = Signal(str)
+    track_ended_signal = Signal()
 
     def __init__(self) -> None:
         super().__init__()
-        self.setWindowTitle("AuraPlayer v2.1 — Audiophile Material 3 Desktop Player")
-        self.resize(1240, 790)
+        self.setWindowTitle("AuraPlayer v2.2 — Audiophile Material 3 Desktop Player")
+        self.resize(1260, 800)
 
         self.config = ConfigManager()
         self.ytm = YouTubeMusicService(
@@ -92,24 +169,30 @@ class MainWindow(QMainWindow):
         self.spotify = SpotifyService(self.config.spotify_token_path)
         self.local_lib = LocalLibraryService(self.config.settings.local_folders)
 
+        self.qm = PlaybackQueueManager()
         self.engine = WasapiAudioEngine(
             wasapi_exclusive=self.config.settings.wasapi_exclusive,
             audio_device=self.config.settings.audio_device,
             gapless=self.config.settings.gapless_playback,
             bit_perfect_volume_lock=self.config.settings.bit_perfect_volume_lock,
+            initial_volume=self.config.settings.volume,
             on_track_end=self._on_engine_track_end,
             on_state_change=self._broadcast_soon,
             on_playback_error=lambda err: self.playback_error_signal.emit(err),
         )
 
         self.playlists: List[Playlist] = []
-        self.current_tracks: List[Track] = []
-        self.queue: List[Track] = []
-        self.current_index: int = -1
+        self.search_tracks: List[Track] = []
+        self.playlist_tracks: List[Track] = []
+        self._active_playlist_name: str = ""
         self._seeking = False
+        self._muted_prev_volume: int = max(20, self.config.settings.volume)
         self._stream_meta_by_id: Dict[str, Dict[str, Any]] = {}
         self._active_video_id: str = ""
         self._cache_fallback_tried_for: str = ""
+        self._play_generation: int = 0
+        self._last_is_playing_icon: Optional[bool] = None
+        self._pre_queue_page_idx: int = 0
 
         docs_dir = Path(__file__).resolve().parents[2] / "docs"
         self.sync_server = SyncCompanionServer(
@@ -123,16 +206,23 @@ class MainWindow(QMainWindow):
         )
         self.tunnel = QuickTunnelManager(on_url_ready=lambda u: self.tunnel_url_signal.emit(u))
 
+        self._vol_save_timer = QTimer(self)
+        self._vol_save_timer.setSingleShot(True)
+        self._vol_save_timer.setInterval(400)
+        self._vol_save_timer.timeout.connect(self._persist_volume)
+
         self._build_ui()
         self._apply_theme()
 
-        self.tracks_loaded.connect(self._render_track_list)
+        self.search_tracks_loaded.connect(self._render_search_tracks)
+        self.playlist_tracks_loaded.connect(self._render_playlist_tracks)
         self.playlists_loaded.connect(self._render_playlists)
         self.artwork_loaded.connect(self._apply_artwork)
         self.remote_command_signal.connect(self._execute_remote_command)
         self.tunnel_url_signal.connect(self._on_tunnel_ready)
         self.status_toast_signal.connect(self._set_status)
         self.playback_error_signal.connect(self._handle_playback_error)
+        self.track_ended_signal.connect(self._on_track_ended_auto)
 
         self._timer = QTimer(self)
         self._timer.setInterval(500)
@@ -169,16 +259,26 @@ class MainWindow(QMainWindow):
         nav_layout.addSpacing(18)
 
         self.nav_buttons: List[QPushButton] = []
+        self._nav_icon_factories = [
+            icon_search,
+            icon_music_note,
+            icon_disc,
+            icon_queue,
+            icon_broadcast,
+            icon_sliders,
+        ]
         nav_items = [
-            ("✦   Discover && Search", 0),
-            ("♫   My Playlists", 1),
-            ("◈   Local Lossless (FLAC)", 2),
-            ("◎   Online Jam / Mirror", 3),
-            ("⚙   Audio && DAC Settings", 4),
+            ("  Discover && Search", 0),
+            ("  My Playlists", 1),
+            ("  Local Lossless (FLAC)", 2),
+            ("  Up Next & Queue", 3),
+            ("  Online Jam / Mirror", 4),
+            ("  Audio && DAC Settings", 5),
         ]
         for label, idx in nav_items:
             btn = QPushButton(label)
             btn.setObjectName("NavBtn")
+            btn.setIconSize(QSize(17, 17))
             btn.setCursor(Qt.PointingHandCursor)
             btn.clicked.connect(lambda _=False, i=idx: self._switch_page(i))
             nav_layout.addWidget(btn)
@@ -209,6 +309,7 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(self._build_search_page())
         self.stack.addWidget(self._build_playlists_page())
         self.stack.addWidget(self._build_local_page())
+        self.stack.addWidget(self._build_queue_page())
         self.stack.addWidget(self._build_online_jam_page())
         self.stack.addWidget(self._build_audio_settings_page())
 
@@ -216,12 +317,22 @@ class MainWindow(QMainWindow):
         body.addWidget(self.stack, 1)
         root_layout.addLayout(body, 1)
 
+        # -------------------------------------------------------------- Player Bar
         player_bar = QFrame()
         player_bar.setObjectName("PlayerBar")
-        player_bar.setFixedHeight(106)
+        player_bar.setFixedHeight(108)
         pb_layout = QHBoxLayout(player_bar)
         pb_layout.setContentsMargins(20, 12, 20, 12)
-        pb_layout.setSpacing(18)
+        pb_layout.setSpacing(20)
+
+        # Left: Artwork + Track Metadata
+        left_wrap = QWidget()
+        left_wrap.setAttribute(Qt.WA_TranslucentBackground)
+        left_wrap.setMinimumWidth(260)
+        left_wrap.setMaximumWidth(360)
+        left_row = QHBoxLayout(left_wrap)
+        left_row.setContentsMargins(0, 0, 0, 0)
+        left_row.setSpacing(14)
 
         self.art_label = QLabel("♪")
         self.art_label.setObjectName("ArtBox")
@@ -229,53 +340,86 @@ class MainWindow(QMainWindow):
         self.art_label.setAlignment(Qt.AlignCenter)
 
         meta_col = QVBoxLayout()
+        meta_col.setContentsMargins(0, 2, 0, 2)
         meta_col.setSpacing(4)
         self.now_title = QLabel("Nothing playing")
         self.now_title.setObjectName("Subheading")
+        self.now_title.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.now_artist = QLabel("Search YouTube Music or open a playlist")
         self.now_artist.setObjectName("Muted")
+        self.now_artist.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.signal_badge = QLabel("WASAPI Exclusive Ready")
         self.signal_badge.setObjectName("SignalBadge")
         meta_col.addWidget(self.now_title)
         meta_col.addWidget(self.now_artist)
         meta_col.addWidget(self.signal_badge, 0, Qt.AlignLeft)
 
+        left_row.addWidget(self.art_label)
+        left_row.addLayout(meta_col, 1)
+
+        # Center: Transport Controls + Seek Bar
         center_col = QVBoxLayout()
-        center_col.setSpacing(6)
+        center_col.setContentsMargins(0, 0, 0, 0)
+        center_col.setSpacing(8)
         controls_row = QHBoxLayout()
         controls_row.setAlignment(Qt.AlignCenter)
         controls_row.setSpacing(12)
 
-        prev_btn = QPushButton("⏮")
-        prev_btn.setObjectName("CircleBtn")
-        prev_btn.setCursor(Qt.PointingHandCursor)
-        prev_btn.clicked.connect(self.play_previous)
+        self.shuffle_btn = QPushButton()
+        self.shuffle_btn.setObjectName("IconToggleBtn")
+        self.shuffle_btn.setIconSize(QSize(17, 17))
+        self.shuffle_btn.setToolTip("Shuffle: Off")
+        self.shuffle_btn.setCursor(Qt.PointingHandCursor)
+        self.shuffle_btn.clicked.connect(self.toggle_shuffle)
 
-        self.play_btn = QPushButton("▶  Play")
-        self.play_btn.setObjectName("PrimaryBtn")
-        self.play_btn.setFixedWidth(112)
+        self.prev_btn = QPushButton()
+        self.prev_btn.setObjectName("TransportBtn")
+        self.prev_btn.setIconSize(QSize(16, 16))
+        self.prev_btn.setToolTip("Previous Track")
+        self.prev_btn.setCursor(Qt.PointingHandCursor)
+        self.prev_btn.clicked.connect(self.play_previous)
+
+        self.play_btn = QPushButton()
+        self.play_btn.setObjectName("PlayCircleBtn")
+        self.play_btn.setIconSize(QSize(22, 22))
+        self.play_btn.setToolTip("Play / Pause")
         self.play_btn.setCursor(Qt.PointingHandCursor)
         self.play_btn.clicked.connect(self.toggle_play)
 
-        next_btn = QPushButton("⏭")
-        next_btn.setObjectName("CircleBtn")
-        next_btn.setCursor(Qt.PointingHandCursor)
-        next_btn.clicked.connect(self.play_next)
+        self.next_btn = QPushButton()
+        self.next_btn.setObjectName("TransportBtn")
+        self.next_btn.setIconSize(QSize(16, 16))
+        self.next_btn.setToolTip("Next Track")
+        self.next_btn.setCursor(Qt.PointingHandCursor)
+        self.next_btn.clicked.connect(self.play_next)
 
-        controls_row.addWidget(prev_btn)
+        self.repeat_btn = QPushButton()
+        self.repeat_btn.setObjectName("IconToggleBtn")
+        self.repeat_btn.setIconSize(QSize(17, 17))
+        self.repeat_btn.setToolTip("Repeat: Off")
+        self.repeat_btn.setCursor(Qt.PointingHandCursor)
+        self.repeat_btn.clicked.connect(self.cycle_repeat)
+
+        controls_row.addWidget(self.shuffle_btn)
+        controls_row.addWidget(self.prev_btn)
         controls_row.addWidget(self.play_btn)
-        controls_row.addWidget(next_btn)
+        controls_row.addWidget(self.next_btn)
+        controls_row.addWidget(self.repeat_btn)
 
         seek_row = QHBoxLayout()
         seek_row.setSpacing(10)
         self.pos_label = QLabel("0:00")
         self.pos_label.setObjectName("Muted")
+        self.pos_label.setFixedWidth(36)
+        self.pos_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self.seek_slider = QSlider(Qt.Horizontal)
         self.seek_slider.setRange(0, 1000)
         self.seek_slider.sliderPressed.connect(lambda: setattr(self, "_seeking", True))
         self.seek_slider.sliderReleased.connect(self._on_seek_release)
         self.dur_label = QLabel("0:00")
         self.dur_label.setObjectName("Muted")
+        self.dur_label.setFixedWidth(36)
+        self.dur_label.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         seek_row.addWidget(self.pos_label)
         seek_row.addWidget(self.seek_slider, 1)
         seek_row.addWidget(self.dur_label)
@@ -283,29 +427,56 @@ class MainWindow(QMainWindow):
         center_col.addLayout(controls_row)
         center_col.addLayout(seek_row)
 
-        right_col = QVBoxLayout()
-        right_col.setSpacing(6)
+        # Right: Queue Pill + Volume + Status
+        right_wrap = QWidget()
+        right_wrap.setAttribute(Qt.WA_TranslucentBackground)
+        right_wrap.setMinimumWidth(240)
+        right_wrap.setMaximumWidth(300)
+        right_col = QVBoxLayout(right_wrap)
+        right_col.setContentsMargins(0, 2, 0, 2)
+        right_col.setSpacing(8)
+
         vol_row = QHBoxLayout()
         vol_row.setAlignment(Qt.AlignRight)
         vol_row.setSpacing(8)
-        vol_icon = QLabel("🔊")
+
+        self.queue_btn = QPushButton(" Up Next")
+        self.queue_btn.setObjectName("QueuePillBtn")
+        self.queue_btn.setIconSize(QSize(15, 15))
+        self.queue_btn.setToolTip("Open Up Next & Queue")
+        self.queue_btn.setCursor(Qt.PointingHandCursor)
+        self.queue_btn.clicked.connect(self._toggle_queue_page)
+
+        self.vol_btn = QPushButton()
+        self.vol_btn.setObjectName("IconToggleBtn")
+        self.vol_btn.setIconSize(QSize(17, 17))
+        self.vol_btn.setToolTip("Mute / Unmute")
+        self.vol_btn.setCursor(Qt.PointingHandCursor)
+        self.vol_btn.clicked.connect(self._toggle_mute)
+
         self.vol_slider = QSlider(Qt.Horizontal)
         self.vol_slider.setRange(0, 100)
-        self.vol_slider.setValue(100)
-        self.vol_slider.setFixedWidth(115)
+        init_vol = 100 if (
+            self.config.settings.wasapi_exclusive and self.config.settings.bit_perfect_volume_lock
+        ) else self.config.settings.volume
+        self.vol_slider.setValue(init_vol)
+        self.vol_slider.setFixedWidth(105)
         self.vol_slider.valueChanged.connect(self._on_volume_change)
-        vol_row.addWidget(vol_icon)
+
+        vol_row.addWidget(self.queue_btn)
+        vol_row.addWidget(self.vol_btn)
         vol_row.addWidget(self.vol_slider)
+
         self.status_label = QLabel("Ready")
         self.status_label.setObjectName("Muted")
         self.status_label.setAlignment(Qt.AlignRight)
+        self.status_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         right_col.addLayout(vol_row)
         right_col.addWidget(self.status_label)
 
-        pb_layout.addWidget(self.art_label)
-        pb_layout.addLayout(meta_col, 2)
+        pb_layout.addWidget(left_wrap, 2)
         pb_layout.addLayout(center_col, 3)
-        pb_layout.addLayout(right_col, 1)
+        pb_layout.addWidget(right_wrap, 2)
 
         root_layout.addWidget(player_bar)
         self.setCentralWidget(root)
@@ -320,7 +491,10 @@ class MainWindow(QMainWindow):
 
         title = QLabel("What would you like to listen to?")
         title.setObjectName("Heading")
-        sub = QLabel("Stream highest bitrate from YouTube Music or play local lossless directly to your DAC")
+        sub = QLabel(
+            "Stream highest bitrate from YouTube Music, play local lossless, "
+            "or click 'Play Next' to queue any song outside your current playlist"
+        )
         sub.setObjectName("Muted")
         lay.addWidget(title)
         lay.addWidget(sub)
@@ -339,6 +513,8 @@ class MainWindow(QMainWindow):
         lay.addLayout(bar)
 
         self.track_list = QListWidget()
+        self.track_list.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.track_list.customContextMenuRequested.connect(self._on_search_context_menu)
         self.track_list.itemDoubleClicked.connect(self._on_track_double_click)
         lay.addWidget(self.track_list, 1)
         return page
@@ -350,13 +526,23 @@ class MainWindow(QMainWindow):
         lay.setSpacing(16)
 
         top = QHBoxLayout()
+        top.setSpacing(10)
         h = QLabel("My Playlists")
         h.setObjectName("Heading")
+
+        self.shuffle_play_btn = QPushButton("  Shuffle Play")
+        self.shuffle_play_btn.setIconSize(QSize(16, 16))
+        self.shuffle_play_btn.setCursor(Qt.PointingHandCursor)
+        self.shuffle_play_btn.setToolTip("Shuffle and play the selected playlist")
+        self.shuffle_play_btn.clicked.connect(self._shuffle_play_current_playlist)
+
         refresh_btn = QPushButton("Sync Playlists")
         refresh_btn.setObjectName("PrimaryBtn")
         refresh_btn.setCursor(Qt.PointingHandCursor)
         refresh_btn.clicked.connect(self._refresh_all_libraries)
+
         top.addWidget(h, 1)
+        top.addWidget(self.shuffle_play_btn)
         top.addWidget(refresh_btn)
         lay.addLayout(top)
 
@@ -371,6 +557,8 @@ class MainWindow(QMainWindow):
         self.playlist_list.itemClicked.connect(self._on_playlist_clicked)
 
         self.playlist_tracks_list = QListWidget()
+        self.playlist_tracks_list.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.playlist_tracks_list.customContextMenuRequested.connect(self._on_playlist_context_menu)
         self.playlist_tracks_list.itemDoubleClicked.connect(self._on_playlist_track_double_click)
 
         split.addWidget(self.playlist_list)
@@ -385,13 +573,21 @@ class MainWindow(QMainWindow):
         lay.setSpacing(16)
 
         top = QHBoxLayout()
+        top.setSpacing(10)
         h = QLabel("Local Lossless Library")
         h.setObjectName("Heading")
+
+        self.local_shuffle_btn = QPushButton("  Shuffle All")
+        self.local_shuffle_btn.setIconSize(QSize(16, 16))
+        self.local_shuffle_btn.setCursor(Qt.PointingHandCursor)
+        self.local_shuffle_btn.clicked.connect(self._shuffle_play_local)
+
         add_btn = QPushButton("Add Music Folder")
         add_btn.setObjectName("PrimaryBtn")
         add_btn.setCursor(Qt.PointingHandCursor)
         add_btn.clicked.connect(self._add_local_folder)
         top.addWidget(h, 1)
+        top.addWidget(self.local_shuffle_btn)
         top.addWidget(add_btn)
         lay.addLayout(top)
 
@@ -405,8 +601,48 @@ class MainWindow(QMainWindow):
         lay.addWidget(note)
 
         self.local_tracks_list = QListWidget()
+        self.local_tracks_list.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.local_tracks_list.customContextMenuRequested.connect(self._on_local_context_menu)
         self.local_tracks_list.itemDoubleClicked.connect(self._on_local_track_double_click)
         lay.addWidget(self.local_tracks_list, 1)
+        return page
+
+    def _build_queue_page(self) -> QWidget:
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(32, 28, 32, 20)
+        lay.setSpacing(14)
+
+        top = QHBoxLayout()
+        h = QLabel("Up Next & Playback Queue")
+        h.setObjectName("Heading")
+        self.clear_up_next_btn = QPushButton("Clear Play Next")
+        self.clear_up_next_btn.setCursor(Qt.PointingHandCursor)
+        self.clear_up_next_btn.clicked.connect(self._clear_up_next)
+        top.addWidget(h, 1)
+        top.addWidget(self.clear_up_next_btn)
+        lay.addLayout(top)
+
+        self.queue_now_label = QLabel("Now Playing: Nothing playing yet")
+        self.queue_now_label.setObjectName("Muted")
+        lay.addWidget(self.queue_now_label)
+
+        up_next_lbl = QLabel("PLAY NEXT  (OUTSIDE PLAYLIST)")
+        up_next_lbl.setObjectName("SectionLabel")
+        lay.addWidget(up_next_lbl)
+
+        self.up_next_list = QListWidget()
+        self.up_next_list.setMaximumHeight(210)
+        self.up_next_list.itemDoubleClicked.connect(self._on_up_next_double_click)
+        lay.addWidget(self.up_next_list)
+
+        self.playlist_queue_lbl = QLabel("NEXT IN PLAYLIST")
+        self.playlist_queue_lbl.setObjectName("SectionLabel")
+        lay.addWidget(self.playlist_queue_lbl)
+
+        self.playlist_queue_list = QListWidget()
+        self.playlist_queue_list.itemDoubleClicked.connect(self._on_playlist_queue_double_click)
+        lay.addWidget(self.playlist_queue_list, 1)
         return page
 
     def _build_online_jam_page(self) -> QWidget:
@@ -557,13 +793,97 @@ class MainWindow(QMainWindow):
         lay.addStretch(1)
         return page
 
+    # ------------------------------------------------------------------ Icons & Theme
+    def _icon_palette(self) -> Dict[str, str]:
+        if self.config.settings.theme_mode == "light":
+            return {
+                "fg": "#16192C",
+                "muted": "#5A627A",
+                "active": "#3358D4",
+            }
+        return {
+            "fg": "#EEF1FF",
+            "muted": "#9AA3C2",
+            "active": "#A7C0FF",
+        }
+
+    def _refresh_all_icons(self) -> None:
+        pal = self._icon_palette()
+        cur_idx = self.stack.currentIndex()
+        for i, btn in enumerate(self.nav_buttons):
+            color = pal["active"] if i == cur_idx else pal["muted"]
+            btn.setIcon(self._nav_icon_factories[i](17, color))
+
+        self.prev_btn.setIcon(icon_prev(16, pal["fg"]))
+        self.next_btn.setIcon(icon_next(16, pal["fg"]))
+        self._update_play_icon(self.engine.is_playing, force=True)
+        self._update_shuffle_repeat_ui()
+        self._update_volume_icon()
+        self._update_queue_button()
+        self.shuffle_play_btn.setIcon(icon_shuffle(15, pal["fg"]))
+        self.local_shuffle_btn.setIcon(icon_shuffle(15, pal["fg"]))
+
+    def _update_play_icon(self, playing: bool, force: bool = False) -> None:
+        if not force and self._last_is_playing_icon is playing:
+            return
+        self._last_is_playing_icon = playing
+        self.play_btn.setIcon(icon_pause(22, "#FFFFFF") if playing else icon_play(22, "#FFFFFF"))
+        self.play_btn.setToolTip("Pause" if playing else "Play")
+
+    def _update_shuffle_repeat_ui(self) -> None:
+        pal = self._icon_palette()
+        shuf_on = self.qm.shuffle_enabled
+        self.shuffle_btn.setProperty("active", shuf_on)
+        self.shuffle_btn.style().unpolish(self.shuffle_btn)
+        self.shuffle_btn.style().polish(self.shuffle_btn)
+        self.shuffle_btn.setIcon(icon_shuffle(17, pal["active"] if shuf_on else pal["muted"]))
+        self.shuffle_btn.setToolTip("Shuffle: On" if shuf_on else "Shuffle: Off")
+
+        rep = self.qm.repeat_mode
+        rep_on = rep != "off"
+        self.repeat_btn.setProperty("active", rep_on)
+        self.repeat_btn.style().unpolish(self.repeat_btn)
+        self.repeat_btn.style().polish(self.repeat_btn)
+        self.repeat_btn.setIcon(
+            icon_repeat(17, pal["active"] if rep_on else pal["muted"], repeat_one=(rep == "one"))
+        )
+        rep_labels = {"off": "Repeat: Off", "all": "Repeat: Playlist", "one": "Repeat: Track"}
+        self.repeat_btn.setToolTip(rep_labels.get(rep, "Repeat: Off"))
+
+    def _update_volume_icon(self) -> None:
+        pal = self._icon_palette()
+        val = self.vol_slider.value()
+        self.vol_btn.setIcon(icon_volume(val, 17, pal["fg"] if val > 0 else pal["muted"]))
+
+    def _update_queue_button(self) -> None:
+        pal = self._icon_palette()
+        count = len(self.qm.up_next)
+        on_queue_page = self.stack.currentIndex() == 3
+        active = on_queue_page or count > 0
+        self.queue_btn.setProperty("active", active)
+        self.queue_btn.style().unpolish(self.queue_btn)
+        self.queue_btn.style().polish(self.queue_btn)
+        self.queue_btn.setIcon(icon_queue(15, pal["active"] if active else pal["muted"]))
+        self.queue_btn.setText(f" Up Next ({count})" if count > 0 else " Up Next")
+
     # ------------------------------------------------------------------ Actions
     def _switch_page(self, idx: int) -> None:
+        if idx != 3:
+            self._pre_queue_page_idx = idx
         self.stack.setCurrentIndex(idx)
         for i, btn in enumerate(self.nav_buttons):
             btn.setProperty("active", i == idx)
             btn.style().unpolish(btn)
             btn.style().polish(btn)
+        if idx == 3:
+            self._refresh_queue_view()
+        self._refresh_all_icons()
+
+    def _toggle_queue_page(self) -> None:
+        if self.stack.currentIndex() == 3:
+            self._switch_page(self._pre_queue_page_idx)
+        else:
+            self._switch_page(3)
 
     def _apply_theme(self) -> None:
         is_dark = self.config.settings.theme_mode != "light"
@@ -574,6 +894,7 @@ class MainWindow(QMainWindow):
         self.setStyleSheet(qss)
         self.theme_btn.setText("Switch to Light Mode" if is_dark else "Switch to Gemini Dark")
         apply_windows_titlebar_theme(self, is_dark=is_dark)
+        self._refresh_all_icons()
 
     def _toggle_theme(self) -> None:
         self.config.settings.theme_mode = (
@@ -676,6 +997,29 @@ class MainWindow(QMainWindow):
 
         threading.Thread(target=_worker, daemon=True).start()
 
+    def _populate_track_list(
+        self,
+        list_widget: QListWidget,
+        tracks: List[Track],
+        subtitle_fn: Callable[[Track], str],
+    ) -> None:
+        pal = self._icon_palette()
+        list_widget.clear()
+        for t in tracks:
+            item = QListWidgetItem()
+            item.setSizeHint(QSize(0, 56))
+            dur = _fmt_time(t.duration_sec) if t.duration_sec else ""
+            row = TrackRowWidget(
+                title=t.title,
+                subtitle=subtitle_fn(t),
+                duration_text=dur,
+                action_label="Play Next",
+                on_action=lambda tr=t: self.queue_play_next(tr),
+                action_icon_color=pal["active"],
+            )
+            list_widget.addItem(item)
+            list_widget.setItemWidget(item, row)
+
     def _render_playlists(self, playlists: List[Playlist]) -> None:
         self.playlists = playlists
         self.playlist_list.clear()
@@ -695,16 +1039,22 @@ class MainWindow(QMainWindow):
                 f"{len(self.local_lib.tracks)} local files"
             )
 
-        self.local_tracks_list.clear()
-        for t in self.local_lib.tracks:
-            fmt = f"{t.codec} {t.sample_rate_hz / 1000:.1f}kHz/{t.bit_depth}bit" if t.sample_rate_hz else t.codec
-            self.local_tracks_list.addItem(f"{t.title} — {t.artist}   [{fmt}]")
+        def _local_sub(t: Track) -> str:
+            fmt = (
+                f"{t.codec} {t.sample_rate_hz / 1000:.1f}kHz/{t.bit_depth}bit"
+                if t.sample_rate_hz
+                else t.codec
+            )
+            return f"{t.display_artist_album}  •  {fmt}" if fmt else t.display_artist_album
+
+        self._populate_track_list(self.local_tracks_list, self.local_lib.tracks, _local_sub)
 
     def _on_playlist_clicked(self, item: QListWidgetItem) -> None:
         pid = item.data(Qt.UserRole)
         pl = next((p for p in self.playlists if p.id == pid), None)
         if not pl:
             return
+        self._active_playlist_name = pl.name
         self._set_status(f"Loading {pl.name}...")
 
         def _load():
@@ -717,8 +1067,7 @@ class MainWindow(QMainWindow):
             else:
                 tracks = []
             pl.tracks = tracks
-            self.current_tracks = tracks
-            self.tracks_loaded.emit(tracks)
+            self.playlist_tracks_loaded.emit(tracks)
 
         threading.Thread(target=_load, daemon=True).start()
 
@@ -730,55 +1079,209 @@ class MainWindow(QMainWindow):
 
         def _worker():
             tracks = self.ytm.search_tracks(q, limit=25)
-            self.current_tracks = tracks
-            self.tracks_loaded.emit(tracks)
+            self.search_tracks_loaded.emit(tracks)
 
         threading.Thread(target=_worker, daemon=True).start()
 
-    def _render_track_list(self, tracks: List[Track]) -> None:
-        target = self.playlist_tracks_list if self.stack.currentIndex() == 1 else self.track_list
-        target.clear()
-        for t in tracks:
-            dur = _fmt_time(t.duration_sec) if t.duration_sec else ""
-            target.addItem(f"{t.title} — {t.artist}   {dur}")
-        self._set_status(f"Loaded {len(tracks)} tracks")
+    def _render_search_tracks(self, tracks: List[Track]) -> None:
+        self.search_tracks = list(tracks)
+        self._populate_track_list(self.track_list, self.search_tracks, lambda t: t.display_artist_album)
+        self._set_status(f"Found {len(tracks)} tracks")
+
+    def _render_playlist_tracks(self, tracks: List[Track]) -> None:
+        self.playlist_tracks = list(tracks)
+        self._populate_track_list(
+            self.playlist_tracks_list, self.playlist_tracks, lambda t: t.display_artist_album
+        )
+        prefix = f"{self._active_playlist_name}: " if self._active_playlist_name else ""
+        self._set_status(f"{prefix}{len(tracks)} tracks")
+
+    def _show_track_context_menu(
+        self,
+        list_widget: QListWidget,
+        tracks: List[Track],
+        pos: QPoint,
+    ) -> None:
+        item = list_widget.itemAt(pos)
+        if not item:
+            return
+        idx = list_widget.row(item)
+        if not (0 <= idx < len(tracks)):
+            return
+        track = tracks[idx]
+
+        menu = QMenu(self)
+        act_play = QAction("Play Now", self)
+        act_next = QAction("Play Next (Outside Playlist)", self)
+        act_append = QAction("Add to End of Up Next", self)
+
+        act_play.triggered.connect(lambda: self.play_queue(tracks, idx))
+        act_next.triggered.connect(lambda: self.queue_play_next(track))
+        act_append.triggered.connect(lambda: self.queue_add_to_up_next(track))
+
+        menu.addAction(act_play)
+        menu.addSeparator()
+        menu.addAction(act_next)
+        menu.addAction(act_append)
+        menu.exec(list_widget.mapToGlobal(pos))
+
+    def _on_search_context_menu(self, pos: QPoint) -> None:
+        self._show_track_context_menu(self.track_list, self.search_tracks, pos)
+
+    def _on_playlist_context_menu(self, pos: QPoint) -> None:
+        self._show_track_context_menu(self.playlist_tracks_list, self.playlist_tracks, pos)
+
+    def _on_local_context_menu(self, pos: QPoint) -> None:
+        self._show_track_context_menu(self.local_tracks_list, self.local_lib.tracks, pos)
 
     def _on_track_double_click(self, _item) -> None:
         idx = self.track_list.currentRow()
-        if 0 <= idx < len(self.current_tracks):
-            self.play_queue(self.current_tracks, idx)
+        if 0 <= idx < len(self.search_tracks):
+            self.play_queue(self.search_tracks, idx)
 
     def _on_playlist_track_double_click(self, _item) -> None:
         idx = self.playlist_tracks_list.currentRow()
-        if 0 <= idx < len(self.current_tracks):
-            self.play_queue(self.current_tracks, idx)
+        if 0 <= idx < len(self.playlist_tracks):
+            self.play_queue(self.playlist_tracks, idx)
 
     def _on_local_track_double_click(self, _item) -> None:
         idx = self.local_tracks_list.currentRow()
         if 0 <= idx < len(self.local_lib.tracks):
             self.play_queue(self.local_lib.tracks, idx)
 
+    def _shuffle_play_current_playlist(self) -> None:
+        if not self.playlist_tracks:
+            self._set_status("Select a playlist first to shuffle-play")
+            return
+        track = self.qm.shuffle_play(self.playlist_tracks)
+        self._update_shuffle_repeat_ui()
+        if track:
+            self._play_track(track)
+
+    def _shuffle_play_local(self) -> None:
+        if not self.local_lib.tracks:
+            self._set_status("Add a local music folder first")
+            return
+        track = self.qm.shuffle_play(self.local_lib.tracks)
+        self._update_shuffle_repeat_ui()
+        if track:
+            self._play_track(track)
+
+    # ------------------------------------------------------------------ Queue Page
+    def _refresh_queue_view(self) -> None:
+        cur = self.qm.current_track
+        if cur:
+            src_tag = "Up Next" if self.qm.playing_from_up_next else (
+                "Shuffled Playlist" if self.qm.shuffle_enabled else "Playlist"
+            )
+            self.queue_now_label.setText(f"Now Playing ({src_tag}):  {cur.title} — {cur.artist}")
+        else:
+            self.queue_now_label.setText("Now Playing: Nothing playing yet")
+
+        self.up_next_list.clear()
+        if not self.qm.up_next:
+            empty_item = QListWidgetItem("No Play Next tracks queued — click 'Play Next' on any song in Search or Playlists.")
+            empty_item.setFlags(Qt.NoItemFlags)
+            self.up_next_list.addItem(empty_item)
+        else:
+            for idx, t in enumerate(self.qm.up_next):
+                item = QListWidgetItem()
+                item.setSizeHint(QSize(0, 54))
+                dur = _fmt_time(t.duration_sec) if t.duration_sec else ""
+                row = TrackRowWidget(
+                    title=t.title,
+                    subtitle=t.display_artist_album,
+                    duration_text=dur,
+                    on_action=lambda i=idx: self._remove_up_next(i),
+                    is_remove=True,
+                )
+                self.up_next_list.addItem(item)
+                self.up_next_list.setItemWidget(item, row)
+
+        upcoming = self.qm.upcoming_playlist_tracks()
+        shuf_tag = "  (SHUFFLED)" if self.qm.shuffle_enabled else ""
+        self.playlist_queue_lbl.setText(f"NEXT IN PLAYLIST ({len(upcoming)}){shuf_tag}")
+        self.playlist_queue_list.clear()
+        if not upcoming:
+            empty_pl = QListWidgetItem("End of current playlist.")
+            empty_pl.setFlags(Qt.NoItemFlags)
+            self.playlist_queue_list.addItem(empty_pl)
+        else:
+            for t in upcoming[:100]:
+                dur = _fmt_time(t.duration_sec) if t.duration_sec else ""
+                self.playlist_queue_list.addItem(f"{t.title} — {t.artist}   {dur}")
+
+        self._update_queue_button()
+
+    def _remove_up_next(self, idx: int) -> None:
+        self.qm.remove_up_next(idx)
+        self._refresh_queue_view()
+        self._broadcast_soon()
+
+    def _clear_up_next(self) -> None:
+        self.qm.clear_up_next()
+        self._refresh_queue_view()
+        self._set_status("Cleared Play Next queue")
+        self._broadcast_soon()
+
+    def _on_up_next_double_click(self, _item) -> None:
+        idx = self.up_next_list.currentRow()
+        track = self.qm.play_up_next_at(idx)
+        if track:
+            self._play_track(track)
+
+    def _on_playlist_queue_double_click(self, _item) -> None:
+        offset = self.playlist_queue_list.currentRow()
+        target_idx = self.qm.current_index + 1 + offset
+        track = self.qm.jump_to_playlist_index(target_idx)
+        if track:
+            self._play_track(track)
+
     # ------------------------------------------------------------------ Playback
     def play_queue(self, tracks: List[Track], start_index: int = 0) -> None:
-        self.queue = list(tracks)
-        self.current_index = start_index
-        self._play_current_track()
+        track = self.qm.set_playlist(tracks, start_index=start_index)
+        if track:
+            self._play_track(track)
 
-    def _play_current_track(self) -> None:
-        if not (0 <= self.current_index < len(self.queue)):
-            return
-        track = self.queue[self.current_index]
+    def queue_play_next(self, track: Track) -> None:
+        start_now = self.qm.add_play_next(track)
+        if start_now:
+            self._play_track(track)
+        else:
+            self._set_status(f"Playing next: {track.title} ({len(self.qm.up_next)} in Up Next)")
+            self._refresh_queue_view()
+            self._broadcast_soon()
+
+    def queue_add_to_up_next(self, track: Track) -> None:
+        start_now = self.qm.add_to_up_next(track)
+        if start_now:
+            self._play_track(track)
+        else:
+            self._set_status(f"Added to Up Next: {track.title} ({len(self.qm.up_next)} queued)")
+            self._refresh_queue_view()
+            self._broadcast_soon()
+
+    def _play_track(self, track: Track) -> None:
+        self._play_generation += 1
+        gen = self._play_generation
+
         self.now_title.setText(track.title)
         self.now_artist.setText(track.display_artist_album)
         self._set_status(f"Resolving highest bitrate for {track.title}...")
         self._active_video_id = ""
         self._cache_fallback_tried_for = ""
+        self._refresh_queue_view()
 
         if track.artwork_url:
             threading.Thread(target=self._fetch_artwork, args=(track.artwork_url,), daemon=True).start()
+        else:
+            self.art_label.setPixmap(QPixmap())
+            self.art_label.setText("♪")
 
         def _resolve_and_play():
             try:
+                if gen != self._play_generation:
+                    return
                 if track.source == "local":
                     self._stream_meta_by_id[track.id] = {"type": "local", "path": track.source_uri}
                     self.engine.play(track.source_uri)
@@ -787,6 +1290,8 @@ class MainWindow(QMainWindow):
                     return
 
                 local_hit = self.local_lib.match_local_lossless(track.title, track.artist)
+                if gen != self._play_generation:
+                    return
                 if local_hit:
                     self._stream_meta_by_id[track.id] = {"type": "local", "path": local_hit.source_uri}
                     self.engine.play(local_hit.source_uri)
@@ -797,6 +1302,8 @@ class MainWindow(QMainWindow):
                 video_id = track.source_uri
                 if track.source == "spotify":
                     match = self.ytm.find_best_match(track.title, track.artist)
+                    if gen != self._play_generation:
+                        return
                     if not match:
                         self.status_toast_signal.emit(f"No stream match found for {track.title}")
                         return
@@ -804,6 +1311,9 @@ class MainWindow(QMainWindow):
 
                 self._active_video_id = video_id
                 stream_url, meta = self.ytm.resolve_highest_bitrate_stream(video_id)
+                if gen != self._play_generation:
+                    return
+
                 track.resolved_stream_url = stream_url
                 track.codec = meta.get("codec", "")
                 track.bitrate_kbps = meta.get("bitrate_kbps", 0)
@@ -827,13 +1337,15 @@ class MainWindow(QMainWindow):
                     )
                 self._broadcast_soon()
             except Exception as exc:
-                self.status_toast_signal.emit(f"Playback error: {exc}")
+                if gen == self._play_generation:
+                    self.status_toast_signal.emit(f"Playback error: {exc}")
 
         threading.Thread(target=_resolve_and_play, daemon=True).start()
 
     def _handle_playback_error(self, err_msg: str) -> None:
         """If direct remote HTTPS playback fails (e.g. YouTube 403), cache via yt-dlp and play locally."""
         vid = self._active_video_id
+        gen = self._play_generation
         if vid and self._cache_fallback_tried_for != vid:
             self._cache_fallback_tried_for = vid
             self._set_status("Direct stream blocked — buffering track locally via yt-dlp...")
@@ -841,14 +1353,17 @@ class MainWindow(QMainWindow):
             def _cache_and_play():
                 try:
                     local_path = self.ytm.download_audio_to_cache(vid)
-                    if 0 <= self.current_index < len(self.queue):
-                        t = self.queue[self.current_index]
+                    if gen != self._play_generation:
+                        return
+                    if self.qm.current_track is not None:
+                        t = self.qm.current_track
                         self._stream_meta_by_id[t.id] = {"type": "local", "path": str(local_path)}
                     self.engine.play(str(local_path))
                     self.status_toast_signal.emit("Playing buffered audio via WASAPI")
                     self._broadcast_soon()
                 except Exception as exc:
-                    self.status_toast_signal.emit(f"Playback failed: {exc}")
+                    if gen == self._play_generation:
+                        self.status_toast_signal.emit(f"Playback failed: {exc}")
 
             threading.Thread(target=_cache_and_play, daemon=True).start()
         else:
@@ -871,24 +1386,54 @@ class MainWindow(QMainWindow):
                 self._apply_theme()
 
     def toggle_play(self) -> None:
+        if self.qm.current_track is None and self.playlist_tracks:
+            self.play_queue(self.playlist_tracks, 0)
+            return
         playing = self.engine.toggle_play_pause()
-        self.play_btn.setText("⏸  Pause" if playing else "▶  Play")
+        self._update_play_icon(playing)
+        self._broadcast_soon()
+
+    def toggle_shuffle(self) -> None:
+        enabled = self.qm.toggle_shuffle()
+        self._update_shuffle_repeat_ui()
+        self._refresh_queue_view()
+        self._set_status("Playlist Shuffle: On" if enabled else "Playlist Shuffle: Off")
+        self._broadcast_soon()
+
+    def cycle_repeat(self) -> None:
+        mode = self.qm.cycle_repeat()
+        self._update_shuffle_repeat_ui()
+        labels = {"off": "Repeat: Off", "all": "Repeat: Playlist", "one": "Repeat: Current Track"}
+        self._set_status(labels.get(mode, "Repeat: Off"))
         self._broadcast_soon()
 
     def play_next(self) -> None:
-        if self.queue and self.current_index + 1 < len(self.queue):
-            self.current_index += 1
-            self._play_current_track()
+        nxt = self.qm.next_track(auto=False)
+        if nxt:
+            self._play_track(nxt)
+        else:
+            self._set_status("End of playlist")
+
+    def _on_track_ended_auto(self) -> None:
+        nxt = self.qm.next_track(auto=True)
+        if nxt:
+            self._play_track(nxt)
+        else:
+            self._update_play_icon(False)
+            self._set_status("Finished playlist")
+            self._broadcast_soon()
 
     def play_previous(self) -> None:
         if self.engine.position_sec > 3.0:
             self.engine.seek(0)
-        elif self.queue and self.current_index > 0:
-            self.current_index -= 1
-            self._play_current_track()
+            return
+        prev = self.qm.previous_track()
+        if prev:
+            self._play_track(prev)
 
     def _on_engine_track_end(self) -> None:
-        QTimer.singleShot(0, self.play_next)
+        # Thread-safe signal emission from libmpv's background event thread to Qt's main GUI thread
+        self.track_ended_signal.emit()
 
     def _on_seek_release(self) -> None:
         self._seeking = False
@@ -898,9 +1443,24 @@ class MainWindow(QMainWindow):
             self.engine.seek(target)
             self._broadcast_soon()
 
+    def _toggle_mute(self) -> None:
+        cur = self.vol_slider.value()
+        if cur > 0:
+            self._muted_prev_volume = cur
+            self.vol_slider.setValue(0)
+        else:
+            self.vol_slider.setValue(self._muted_prev_volume or 35)
+
     def _on_volume_change(self, val: int) -> None:
         self.engine.set_volume(val)
+        self._update_volume_icon()
+        if not (self.config.settings.wasapi_exclusive and self.config.settings.bit_perfect_volume_lock):
+            self._vol_save_timer.start()
         self._broadcast_soon()
+
+    def _persist_volume(self) -> None:
+        self.config.settings.volume = self.vol_slider.value()
+        self.config.save()
 
     def _tick_ui(self) -> None:
         pos = self.engine.position_sec
@@ -909,7 +1469,7 @@ class MainWindow(QMainWindow):
         self.dur_label.setText(_fmt_time(dur))
         if not self._seeking and dur > 0:
             self.seek_slider.setValue(int((pos / dur) * 1000))
-        self.play_btn.setText("⏸  Pause" if self.engine.is_playing else "▶  Play")
+        self._update_play_icon(self.engine.is_playing)
 
         sig = self.engine.get_signal_path()
         self.signal_badge.setText(sig.summary_badge())
@@ -983,15 +1543,16 @@ class MainWindow(QMainWindow):
             self._set_status("Work laptop link copied to clipboard!")
 
     def _build_snapshot_dict(self) -> Dict[str, Any]:
-        cur = self.queue[self.current_index] if (0 <= self.current_index < len(self.queue)) else None
+        cur = self.qm.current_track
+        snap_queue, snap_idx = self.qm.snapshot_queue()
         snap = PlaybackSnapshot(
             is_playing=self.engine.is_playing,
             position_sec=self.engine.position_sec,
             duration_sec=self.engine.duration_sec or (cur.duration_sec if cur else 0.0),
             volume=self.engine.volume,
-            current_index=self.current_index,
+            current_index=snap_idx,
             current_track=cur,
-            queue=self.queue[:100],
+            queue=snap_queue[:100],
             signal_path=self.engine.get_signal_path(),
             server_timestamp=time.time(),
         )
@@ -1000,7 +1561,7 @@ class MainWindow(QMainWindow):
     def _resolve_stream_info_for_companion(self, track_id: str) -> Optional[Dict[str, Any]]:
         if track_id in self._stream_meta_by_id:
             return self._stream_meta_by_id[track_id]
-        t = next((x for x in self.queue if x.id == track_id), None)
+        t = next((x for x in self.qm.all_known_tracks() if x.id == track_id), None)
         if not t:
             return None
         if t.source == "local":
@@ -1030,15 +1591,24 @@ class MainWindow(QMainWindow):
             self.play_next()
         elif action == "prev":
             self.play_previous()
+        elif action == "shuffle":
+            self.toggle_shuffle()
+        elif action == "repeat":
+            self.cycle_repeat()
         elif action == "seek":
             self.engine.seek(float(payload.get("position_sec", 0)))
         elif action == "play_index":
             idx = int(payload.get("index", 0))
-            if 0 <= idx < len(self.queue):
-                self.current_index = idx
-                self._play_current_track()
+            if idx > 0:
+                if idx <= len(self.qm.up_next):
+                    track = self.qm.play_up_next_at(idx - 1)
+                else:
+                    pl_offset = idx - 1 - len(self.qm.up_next)
+                    track = self.qm.jump_to_playlist_index(self.qm.current_index + 1 + pl_offset)
+                if track:
+                    self._play_track(track)
         elif action == "volume":
-            self.vol_slider.setValue(int(payload.get("volume", 100)))
+            self.vol_slider.setValue(int(payload.get("volume", 35)))
         self._broadcast_soon()
 
     def _broadcast_soon(self) -> None:

@@ -94,6 +94,7 @@ class WasapiAudioEngine:
         audio_device: str = "auto",
         gapless: bool = True,
         bit_perfect_volume_lock: bool = False,
+        initial_volume: int = 35,
         on_track_end: Optional[Callable[[], None]] = None,
         on_state_change: Optional[Callable[[], None]] = None,
         on_playback_error: Optional[Callable[[str], None]] = None,
@@ -111,7 +112,7 @@ class WasapiAudioEngine:
         self._last_warning = ""
         self._recent_logs: Deque[str] = deque(maxlen=12)
         self._is_playing = False
-        self._volume = 100
+        self._volume = 100 if (wasapi_exclusive and bit_perfect_volume_lock) else max(0, min(100, int(initial_volume)))
         self._last_media_target = ""
         self._last_headers: Optional[Dict[str, str]] = None
         self._exclusive_fallback_attempted = False
@@ -134,7 +135,14 @@ class WasapiAudioEngine:
 
         lower = msg.lower()
         # Detect WASAPI exclusive lock failure when DAC is held by another Windows app
-        if component.startswith("ao") and loglevel in ("error", "fatal"):
+        is_audio_init_err = (
+            loglevel in ("error", "fatal")
+            and (
+                component.startswith("ao")
+                or (component == "cplayer" and "could not open/initialize audio device" in lower)
+            )
+        )
+        if is_audio_init_err:
             if self.effective_exclusive and not self._exclusive_fallback_attempted:
                 self._exclusive_fallback_attempted = True
                 self.effective_exclusive = False
@@ -144,10 +152,13 @@ class WasapiAudioEngine:
                 )
                 try:
                     if self._player:
+                        resume_pos = self.position_sec
                         self._player["audio-exclusive"] = "no"
                         self._player.command("ao-reload")
                         if self._last_media_target:
                             self._player.play(self._last_media_target)
+                            if resume_pos > 1.0:
+                                self._player.seek(resume_pos, reference="absolute")
                 except Exception:
                     pass
                 if self.on_state_change:
@@ -179,6 +190,7 @@ class WasapiAudioEngine:
         }
         try:
             self._player = mpv.MPV(**kwargs)
+            self._player.volume = self._volume
             self._attach_observers()
             self._last_warning = ""
             return
@@ -190,6 +202,7 @@ class WasapiAudioEngine:
             self.effective_exclusive = False
             kwargs["audio_exclusive"] = "no"
             self._player = mpv.MPV(**kwargs)
+            self._player.volume = self._volume
             self._attach_observers()
             return
         except Exception as exc:
@@ -198,6 +211,7 @@ class WasapiAudioEngine:
         try:
             _force_c_numeric_locale()
             self._player = mpv.MPV(vid="no", audio_display="no", log_handler=self._on_mpv_log)
+            self._player.volume = self._volume
             self._attach_observers()
         except Exception as exc:
             self._player = None
@@ -210,19 +224,42 @@ class WasapiAudioEngine:
         @self._player.event_callback("end-file")
         def _on_end_file(event):
             try:
-                data = getattr(event, "data", None)
-                reason = getattr(data, "reason", None)
-                # mpv_end_file_reason: 0 == EOF, 4 == ERROR
-                if reason == 0 and self.on_track_end:
+                reason = None
+                err_code = 0
+                if hasattr(event, "as_dict"):
+                    try:
+                        ev_dict = event.as_dict()
+                        reason = ev_dict.get("reason")
+                        err_code = ev_dict.get("file_error", 0) or ev_dict.get("error", 0)
+                    except Exception:
+                        pass
+                if reason is None:
+                    data = getattr(event, "data", None)
+                    if isinstance(data, dict):
+                        reason = data.get("reason")
+                        err_code = data.get("error", 0) or data.get("file_error", 0)
+                    else:
+                        reason = getattr(data, "reason", None)
+                        err_code = getattr(data, "error", 0)
+
+                if isinstance(reason, bytes):
+                    reason = reason.decode("utf-8", errors="ignore")
+
+                # mpv_end_file_reason: 0 / "eof" == natural end of track, 4 / "error" == stream error
+                is_eof = (reason == 0) or (isinstance(reason, str) and reason.lower() == "eof")
+                is_err = (reason == 4) or (isinstance(reason, str) and reason.lower() == "error")
+
+                if is_eof and self.on_track_end:
+                    self._is_playing = False
                     self.on_track_end()
-                elif reason == 4:
-                    err_code = getattr(data, "error", 0)
+                elif is_err:
+                    self._is_playing = False
                     recent = self._recent_logs[-1] if self._recent_logs else f"mpv error code {err_code}"
                     self._last_warning = f"Stream open failed: {recent}"
                     if self.on_playback_error:
                         self.on_playback_error(self._last_warning)
-            except Exception:
-                pass
+            except Exception as exc:
+                self._recent_logs.append(f"[error][end-file] {exc}")
 
         @self._player.property_observer("pause")
         def _on_pause(_name, value):
