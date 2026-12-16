@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AuraPlayer Web Companion — Synced Jam & Mirror</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="dot"></span>
+        <div>
+          <h1>AuraPlayer Companion</h1>
+          <p class="muted">Zero-Install Web Mirror &amp; Synced Jam for Restricted Work Laptops</p>
+        </div>
+      </div>
+      <div class="pill-status" id="connStatus">Disconnected</div>
+    </header>
+
+    <section class="card connect-card" id="connectCard">
+      <div class="row">
+        <input id="hostInput" type="text" placeholder="Session Host URL (e.g. https://xxxx.trycloudflare.com)" />
+        <input id="pinInput" type="text" placeholder="6-Digit PIN" maxlength="8" style="max-width: 150px;" />
+        <button id="connectBtn" class="btn-primary">Connect</button>
+      </div>
+      <p class="muted small">
+        Open the link generated inside AuraPlayer.exe on your personal PC. All YouTube Music &amp; Spotify logins stay safely on your home PC.
+      </p>
+    </section>
+
+    <main class="grid">
+      <section class="card now-playing">
+        <div class="np-header">
+          <img id="coverArt" class="cover" alt="Album Art" src="" />
+          <div class="np-meta">
+            <span class="badge" id="signalBadge">Waiting for session...</span>
+            <h2 id="trackTitle">Not Connected</h2>
+            <p id="trackArtist" class="muted">Connect to mirror your desktop session</p>
+          </div>
+        </div>
+
+        <div class="mode-switch">
+          <label class="toggle">
+            <input type="checkbox" id="jamAudioToggle" checked />
+            <span><strong>Synced Jam Audio</strong> — Play audio directly in this work laptop browser (timestamp-matched)</span>
+          </label>
+        </div>
+
+        <div class="scrubber">
+          <span id="curTime" class="muted">0:00</span>
+          <input id="seekBar" type="range" min="0" max="1000" value="0" />
+          <span id="totTime" class="muted">0:00</span>
+        </div>
+
+        <div class="controls">
+          <button id="prevBtn" class="btn">⏮ Prev</button>
+          <button id="playBtn" class="btn-primary">▶ Play / Pause</button>
+          <button id="nextBtn" class="btn">Next ⏭</button>
+          <div class="vol-wrap">
+            <span class="muted">🔊</span>
+            <input id="volBar" type="range" min="0" max="100" value="85" />
+          </div>
+        </div>
+
+        <audio id="jamAudio" crossorigin="anonymous" preload="auto"></audio>
+      </section>
+
+      <section class="card queue-card">
+        <div class="section-head">
+          <h3>Active Session Queue</h3>
+          <span class="muted small" id="queueCount">0 tracks</span>
+        </div>
+        <ul id="queueList" class="queue-list"></ul>
+      </section>
+    </main>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>
