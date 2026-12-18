@@ -4,9 +4,12 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import List
+from typing import Any, Dict, List
+
+from src.models import Track
 
 
 def get_app_data_dir() -> Path:
@@ -56,6 +59,7 @@ class ConfigManager:
         self.ytm_cookies_path = self.app_dir / "cookies" / "ytm_cookies.txt"
         self.ytm_headers_path = self.app_dir / "cookies" / "ytm_browser.json"
         self.spotify_token_path = self.app_dir / "cookies" / "spotify_session.json"
+        self.history_path = self.app_dir / "history.json"
         self.settings = self.load()
 
     def load(self) -> AppSettings:
@@ -91,3 +95,83 @@ class ConfigManager:
         self.settings.sync_pin = f"{secrets.randbelow(900000) + 100000}"
         self.save()
         return self.settings.sync_pin
+
+
+class ListeningHistoryStore:
+    """Persists play counts and last-played timestamps in %APPDATA%\\AuraPlayer\\history.json."""
+
+    def __init__(self, history_path: Path, max_entries: int = 300) -> None:
+        self.path = history_path
+        self.max_entries = max_entries
+        self._entries: Dict[str, Dict[str, Any]] = {}
+        self._load()
+
+    def _load(self) -> None:
+        if not self.path.exists():
+            return
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                self._entries = data
+        except Exception:
+            self._entries = {}
+
+    def _save(self) -> None:
+        try:
+            if len(self._entries) > self.max_entries:
+                ordered = sorted(
+                    self._entries.items(),
+                    key=lambda kv: float(kv[1].get("last_played", 0.0)),
+                    reverse=True,
+                )[: self.max_entries]
+                self._entries = dict(ordered)
+            self.path.write_text(json.dumps(self._entries, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+
+    def record_play(self, track: Track) -> None:
+        if not track or not track.id:
+            return
+        prev = self._entries.get(track.id) or {}
+        self._entries[track.id] = {
+            "id": track.id,
+            "title": track.title,
+            "artist": track.artist,
+            "album": track.album,
+            "duration_sec": track.duration_sec,
+            "source": track.source,
+            "source_uri": track.source_uri,
+            "artwork_url": track.artwork_url,
+            "play_count": int(prev.get("play_count", 0)) + 1,
+            "last_played": time.time(),
+        }
+        self._save()
+
+    @staticmethod
+    def _to_track(entry: Dict[str, Any]) -> Track:
+        return Track(
+            id=str(entry.get("id", "")),
+            title=str(entry.get("title", "Unknown Track")),
+            artist=str(entry.get("artist", "Unknown Artist")),
+            album=str(entry.get("album", "")),
+            duration_sec=float(entry.get("duration_sec", 0.0) or 0.0),
+            source=str(entry.get("source", "ytm")),
+            source_uri=str(entry.get("source_uri", "")),
+            artwork_url=str(entry.get("artwork_url", "")),
+        )
+
+    def get_recently_played(self, limit: int = 10) -> List[Track]:
+        ordered = sorted(
+            self._entries.values(),
+            key=lambda e: float(e.get("last_played", 0.0)),
+            reverse=True,
+        )
+        return [self._to_track(e) for e in ordered[:limit]]
+
+    def get_most_played(self, limit: int = 10) -> List[Track]:
+        ordered = sorted(
+            self._entries.values(),
+            key=lambda e: (int(e.get("play_count", 0)), float(e.get("last_played", 0.0))),
+            reverse=True,
+        )
+        return [self._to_track(e) for e in ordered[:limit]]

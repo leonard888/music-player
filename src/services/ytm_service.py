@@ -22,6 +22,7 @@ import time
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+import requests
 import yt_dlp
 import ytmusicapi
 from ytmusicapi import YTMusic
@@ -265,6 +266,98 @@ class YouTubeMusicService:
         except Exception as exc:
             self.last_error = f"Search error: {exc}"
         return results
+
+    def get_search_suggestions(self, query: str, limit: int = 8) -> List[str]:
+        """Return live autocomplete suggestions while the user types in the search bar."""
+        q = (query or "").strip()
+        if len(q) < 2:
+            return []
+        suggestions: List[str] = []
+        if self._ytm:
+            try:
+                raw = self._ytm.get_search_suggestions(q) or []
+                for item in raw:
+                    text = item if isinstance(item, str) else str(item.get("text", "") if isinstance(item, dict) else "")
+                    text = text.strip()
+                    if text and text not in suggestions:
+                        suggestions.append(text)
+                    if len(suggestions) >= limit:
+                        return suggestions
+            except Exception:
+                pass
+
+        # Fast public YouTube Music suggest fallback if ytmusicapi returned empty
+        if not suggestions:
+            try:
+                resp = requests.get(
+                    "https://suggestqueries-clients6.youtube.com/complete/search",
+                    params={"client": "youtube", "ds": "yt", "q": q},
+                    timeout=3,
+                )
+                if resp.status_code == 200:
+                    body = resp.text
+                    start = body.find("(")
+                    end = body.rfind(")")
+                    if start != -1 and end > start:
+                        parsed = json.loads(body[start + 1 : end])
+                        for entry in parsed[1]:
+                            if isinstance(entry, list) and entry:
+                                text = str(entry[0]).strip()
+                                if text and text not in suggestions:
+                                    suggestions.append(text)
+                                if len(suggestions) >= limit:
+                                    break
+            except Exception:
+                pass
+        return suggestions
+
+    def get_home_recommendations(self, max_per_section: int = 10) -> Dict[str, List[Track]]:
+        """Fetch YouTube Music 'Listen again' / Quick Picks and 'Recently played' history."""
+        listen_again: List[Track] = []
+        recently_played: List[Track] = []
+        seen_la: set[str] = set()
+        seen_rp: set[str] = set()
+
+        if not self._ytm or not self._is_authenticated:
+            return {"listen_again": [], "recently_played": []}
+
+        # 1. Recently played from YTM listening history
+        try:
+            hist = self._ytm.get_history() or []
+            for item in hist:
+                track = self._parse_ytm_track(item)
+                if track and track.id not in seen_rp:
+                    seen_rp.add(track.id)
+                    recently_played.append(track)
+                    if len(recently_played) >= max_per_section:
+                        break
+        except Exception:
+            pass
+
+        # 2. Listen again / Quick picks / Forgotten favorites from YTM Home feed
+        try:
+            shelves = self._ytm.get_home(limit=6) or []
+            preferred_keywords = ("listen again", "quick picks", "replay", "favorites", "favourites")
+            ordered_shelves = sorted(
+                shelves,
+                key=lambda s: 0 if any(k in str(s.get("title", "")).lower() for k in preferred_keywords) else 1,
+            )
+            for shelf in ordered_shelves:
+                for item in shelf.get("contents") or []:
+                    if not isinstance(item, dict) or not item.get("videoId"):
+                        continue
+                    track = self._parse_ytm_track(item)
+                    if track and track.id not in seen_la:
+                        seen_la.add(track.id)
+                        listen_again.append(track)
+                        if len(listen_again) >= max_per_section:
+                            break
+                if len(listen_again) >= max_per_section:
+                    break
+        except Exception:
+            pass
+
+        return {"listen_again": listen_again, "recently_played": recently_played}
 
     def find_best_match(self, title: str, artist: str) -> Optional[Track]:
         query = f"{artist} - {title}"

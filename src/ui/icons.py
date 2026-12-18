@@ -224,6 +224,27 @@ def icon_play_next(size: int = 16, color: str = "#C7D6FF") -> QIcon:
     return _render_icon(_draw, size, color)
 
 
+def icon_home(size: int = 18, color: str = "#C7D6FF") -> QIcon:
+    def _draw(p: QPainter, s: float, c: QColor) -> None:
+        pen = QPen(c, s * 0.10, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush)
+        roof = QPainterPath()
+        roof.moveTo(s * 0.16, s * 0.48)
+        roof.lineTo(s * 0.50, s * 0.18)
+        roof.lineTo(s * 0.84, s * 0.48)
+        p.drawPath(roof)
+
+        body = QPainterPath()
+        body.moveTo(s * 0.24, s * 0.44)
+        body.lineTo(s * 0.24, s * 0.80)
+        body.lineTo(s * 0.76, s * 0.80)
+        body.lineTo(s * 0.76, s * 0.44)
+        p.drawPath(body)
+
+    return _render_icon(_draw, size, color)
+
+
 def icon_search(size: int = 18, color: str = "#C7D6FF") -> QIcon:
     def _draw(p: QPainter, s: float, c: QColor) -> None:
         pen = QPen(c, s * 0.10, Qt.SolidLine, Qt.RoundCap)

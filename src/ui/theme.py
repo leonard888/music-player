@@ -434,6 +434,76 @@ def build_material3_qss(mode: str = "dark", accent: str = "#7B61FF") -> str:
         color: {nav_active_text};
     }}
 
+    QScrollArea#HomeScroll, QScrollArea#HomeScroll > QWidget > QWidget {{
+        background: transparent;
+        border: none;
+    }}
+
+    QFrame#TrackCard {{
+        background-color: {card_bg};
+        border: 1px solid {border};
+        border-radius: 18px;
+    }}
+
+    QFrame#TrackCard:hover {{
+        background-color: {surface_hover};
+        border: 1px solid {border_strong};
+    }}
+
+    QLabel#CardArt {{
+        background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #232B5C, stop:1 #3A2566);
+        color: #C7D6FF;
+        border: 1px solid rgba(154, 174, 255, 0.14);
+        border-radius: 14px;
+        font-size: 32px;
+    }}
+
+    QLabel#CardTitle {{
+        font-size: 13px;
+        font-weight: 600;
+        color: {text};
+    }}
+
+    QLabel#CardArtist {{
+        font-size: 11.5px;
+        color: {text_muted};
+    }}
+
+    QLabel#HomeSectionTitle {{
+        font-size: 19px;
+        font-weight: 700;
+        color: {text};
+        letter-spacing: -0.2px;
+        padding-top: 6px;
+    }}
+
+    QListView#SuggestPopup {{
+        background-color: #14182D;
+        color: {text};
+        border: 1px solid {border_strong};
+        border-radius: 16px;
+        padding: 6px;
+        outline: none;
+        font-family: "Inter", "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+        font-size: 13px;
+    }}
+
+    QListView#SuggestPopup::item {{
+        padding: 9px 14px;
+        border-radius: 10px;
+        color: {text};
+    }}
+
+    QListView#SuggestPopup::item:hover {{
+        background-color: rgba(138, 180, 248, 0.12);
+    }}
+
+    QListView#SuggestPopup::item:selected {{
+        background: {nav_active_bg};
+        color: {nav_active_text};
+        font-weight: 600;
+    }}
+
     QPushButton#NavBtn {{
         background-color: transparent;
         color: {text_muted};
