@@ -224,6 +224,30 @@ def icon_play_next(size: int = 16, color: str = "#C7D6FF") -> QIcon:
     return _render_icon(_draw, size, color)
 
 
+def icon_brand_diamonds(size: int = 22, color: str = "#FFFFFF") -> QIcon:
+    """TIDAL-inspired 4-diamond audiophile geometric mark."""
+    def _draw(p: QPainter, s: float, c: QColor) -> None:
+        p.setPen(Qt.NoPen)
+        p.setBrush(c)
+        r = s * 0.145
+        centers = [
+            (s * 0.22, s * 0.36),
+            (s * 0.50, s * 0.36),
+            (s * 0.78, s * 0.36),
+            (s * 0.50, s * 0.64),
+        ]
+        for cx, cy in centers:
+            d = QPainterPath()
+            d.moveTo(cx, cy - r)
+            d.lineTo(cx + r, cy)
+            d.lineTo(cx, cy + r)
+            d.lineTo(cx - r, cy)
+            d.closeSubpath()
+            p.drawPath(d)
+
+    return _render_icon(_draw, size, color)
+
+
 def icon_home(size: int = 18, color: str = "#C7D6FF") -> QIcon:
     def _draw(p: QPainter, s: float, c: QColor) -> None:
         pen = QPen(c, s * 0.10, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
