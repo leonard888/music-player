@@ -445,28 +445,70 @@ def build_material3_qss(mode: str = "dark", accent: str = "#7B61FF") -> str:
         border-radius: 18px;
     }}
 
-    QFrame#TrackCard:hover {{
-        background-color: {surface_hover};
-        border: 1px solid {border_strong};
-    }}
-
-    QLabel#CardArt {{
+    QPushButton#CardArtBtn {{
         background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #232B5C, stop:1 #3A2566);
         color: #C7D6FF;
-        border: 1px solid rgba(154, 174, 255, 0.14);
+        border: 1.5px solid rgba(154, 174, 255, 0.14);
         border-radius: 14px;
+        min-width: 148px;
+        max-width: 148px;
+        min-height: 148px;
+        max-height: 148px;
+        padding: 0px;
         font-size: 32px;
     }}
 
-    QLabel#CardTitle {{
+    QPushButton#CardArtBtn:hover {{
+        border: 1.5px solid #8D84FF;
+    }}
+
+    QPushButton#CardTitleBtn {{
+        background: transparent;
+        border: none;
+        border-radius: 4px;
+        min-height: 20px;
+        max-height: 20px;
+        padding: 0px;
+        text-align: left;
         font-size: 13px;
         font-weight: 600;
         color: {text};
     }}
 
-    QLabel#CardArtist {{
+    QPushButton#CardTitleBtn:hover {{
+        background: transparent;
+        border: none;
+        color: #C7D6FF;
+        text-decoration: underline;
+    }}
+
+    QPushButton#ArtistLinkBtn {{
+        background: transparent;
+        border: none;
+        border-radius: 4px;
+        min-height: 18px;
+        max-height: 18px;
+        padding: 0px;
+        text-align: left;
         font-size: 11.5px;
+        font-weight: 500;
         color: {text_muted};
+    }}
+
+    QPushButton#ArtistLinkBtn:hover {{
+        background: transparent;
+        border: none;
+        color: #9CB8FF;
+        text-decoration: underline;
+    }}
+
+    QLabel#ArtistAvatar {{
+        background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #2B3678, stop:1 #4C2F85);
+        color: #E2E8FF;
+        border: 2px solid rgba(154, 174, 255, 0.28);
+        border-radius: 56px;
+        font-size: 34px;
+        font-weight: 700;
     }}
 
     QLabel#HomeSectionTitle {{

@@ -9,7 +9,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 import requests
 from PySide6.QtCore import QPoint, QSize, QStringListModel, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QPainter, QPainterPath, QPixmap
+from PySide6.QtGui import QAction, QIcon, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -151,70 +151,127 @@ class TrackRowWidget(QWidget):
 
 
 class TrackCardWidget(QFrame):
-    """Square album-art card for the Home grid (Listen Again & Recently Played)."""
+    """Square album-art card for Home: art/title play the song; hovering/clicking artist opens Artist Page."""
 
     def __init__(
         self,
         track: Track,
         on_play: Callable[[Track], None],
+        on_open_artist: Callable[[str, str], None],
         on_play_next: Callable[[Track], None],
         on_add_up_next: Callable[[Track], None],
     ) -> None:
         super().__init__()
         self.track = track
         self._on_play = on_play
+        self._on_open_artist = on_open_artist
         self._on_play_next = on_play_next
         self._on_add_up_next = on_add_up_next
 
         self.setObjectName("TrackCard")
-        self.setFixedSize(172, 226)
-        self.setCursor(Qt.PointingHandCursor)
+        self.setFixedSize(172, 228)
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(12, 12, 12, 10)
-        lay.setSpacing(8)
+        lay.setSpacing(6)
 
-        self.art_lbl = QLabel("♪")
-        self.art_lbl.setObjectName("CardArt")
-        self.art_lbl.setFixedSize(148, 148)
-        self.art_lbl.setAlignment(Qt.AlignCenter)
+        self.art_btn = QPushButton("♪")
+        self.art_btn.setObjectName("CardArtBtn")
+        self.art_btn.setCursor(Qt.PointingHandCursor)
+        self.art_btn.setToolTip(f"Play {track.title}")
+        self.art_btn.clicked.connect(lambda _=False: self._on_play(self.track))
 
-        title_lbl = QLabel(track.title)
-        title_lbl.setObjectName("CardTitle")
-        title_lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        title_lbl.setToolTip(f"{track.title} — {track.artist}")
+        title_text = track.title if len(track.title) <= 22 else track.title[:21].rstrip() + "…"
+        self.title_btn = QPushButton(title_text)
+        self.title_btn.setObjectName("CardTitleBtn")
+        self.title_btn.setCursor(Qt.PointingHandCursor)
+        self.title_btn.setToolTip(f"Play {track.title}")
+        self.title_btn.clicked.connect(lambda _=False: self._on_play(self.track))
 
-        artist_lbl = QLabel(track.artist)
-        artist_lbl.setObjectName("CardArtist")
-        artist_lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        artist_text = track.artist if len(track.artist) <= 24 else track.artist[:23].rstrip() + "…"
+        self.artist_btn = QPushButton(artist_text)
+        self.artist_btn.setObjectName("ArtistLinkBtn")
+        self.artist_btn.setCursor(Qt.PointingHandCursor)
+        self.artist_btn.setToolTip(f"Go to artist: {track.artist}")
+        self.artist_btn.clicked.connect(
+            lambda _=False: self._on_open_artist(self.track.artist, self.track.artist_id)
+        )
 
-        lay.addWidget(self.art_lbl, 0, Qt.AlignHCenter)
-        lay.addWidget(title_lbl)
-        lay.addWidget(artist_lbl)
+        lay.addWidget(self.art_btn, 0, Qt.AlignHCenter)
+        lay.addWidget(self.title_btn)
+        lay.addWidget(self.artist_btn)
 
     def set_artwork_bytes(self, data: bytes) -> None:
         pix = QPixmap()
         if pix.loadFromData(data):
-            self.art_lbl.setPixmap(_rounded_pixmap(pix, size=148, radius=14))
-
-    def mouseReleaseEvent(self, event) -> None:
-        if event.button() == Qt.LeftButton and self.rect().contains(event.pos()):
-            self._on_play(self.track)
-        super().mouseReleaseEvent(event)
+            rounded = _rounded_pixmap(pix, size=144, radius=12)
+            self.art_btn.setText("")
+            self.art_btn.setIcon(QIcon(rounded))
+            self.art_btn.setIconSize(QSize(144, 144))
 
     def contextMenuEvent(self, event) -> None:
         menu = QMenu(self)
         act_play = QAction("Play Now (Start Radio Mix)", self)
+        act_artist = QAction(f"Go to Artist: {self.track.artist}", self)
         act_next = QAction("Play Next (Outside Playlist)", self)
         act_append = QAction("Add to End of Up Next", self)
         act_play.triggered.connect(lambda: self._on_play(self.track))
+        act_artist.triggered.connect(
+            lambda: self._on_open_artist(self.track.artist, self.track.artist_id)
+        )
         act_next.triggered.connect(lambda: self._on_play_next(self.track))
         act_append.triggered.connect(lambda: self._on_add_up_next(self.track))
         menu.addAction(act_play)
+        menu.addAction(act_artist)
         menu.addSeparator()
         menu.addAction(act_next)
         menu.addAction(act_append)
         menu.exec(event.globalPos())
+
+
+class CollectionCardWidget(QFrame):
+    """Square cover card for an artist's Album, Single, or Playlist."""
+
+    def __init__(self, collection: Playlist, on_open: Callable[[Playlist], None]) -> None:
+        super().__init__()
+        self.collection = collection
+        self._on_open = on_open
+
+        self.setObjectName("TrackCard")
+        self.setFixedSize(172, 228)
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(12, 12, 12, 10)
+        lay.setSpacing(6)
+
+        self.art_btn = QPushButton("♫")
+        self.art_btn.setObjectName("CardArtBtn")
+        self.art_btn.setCursor(Qt.PointingHandCursor)
+        self.art_btn.setToolTip(f"Open {collection.name}")
+        self.art_btn.clicked.connect(lambda _=False: self._on_open(self.collection))
+
+        name_txt = collection.name if len(collection.name) <= 22 else collection.name[:21].rstrip() + "…"
+        self.title_btn = QPushButton(name_txt)
+        self.title_btn.setObjectName("CardTitleBtn")
+        self.title_btn.setCursor(Qt.PointingHandCursor)
+        self.title_btn.setToolTip(collection.name)
+        self.title_btn.clicked.connect(lambda _=False: self._on_open(self.collection))
+
+        meta_lbl = QLabel(collection.description or "Playlist")
+        meta_lbl.setObjectName("TrackMeta")
+        meta_lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+
+        lay.addWidget(self.art_btn, 0, Qt.AlignHCenter)
+        lay.addWidget(self.title_btn)
+        lay.addWidget(meta_lbl)
+
+    def set_artwork_bytes(self, data: bytes) -> None:
+        pix = QPixmap()
+        if pix.loadFromData(data):
+            rounded = _rounded_pixmap(pix, size=144, radius=12)
+            self.art_btn.setText("")
+            self.art_btn.setIcon(QIcon(rounded))
+            self.art_btn.setIconSize(QSize(144, 144))
 
 
 class MainWindow(QMainWindow):
@@ -225,6 +282,8 @@ class MainWindow(QMainWindow):
     card_artwork_loaded = Signal(str, bytes)
     home_data_loaded = Signal(dict)
     suggestions_loaded = Signal(int, list)
+    artist_page_loaded = Signal(int, dict)
+    artist_collection_loaded = Signal(int, object, list)
     remote_command_signal = Signal(str, dict)
     tunnel_url_signal = Signal(str)
     status_toast_signal = Signal(str)
@@ -281,8 +340,16 @@ class MainWindow(QMainWindow):
         self._suppress_suggest: bool = False
         self._artwork_cache: Dict[str, bytes] = {}
         self._artwork_in_flight: set[str] = set()
-        self._cards_by_art_url: Dict[str, List[TrackCardWidget]] = {}
+        self._cards_by_art_url: Dict[str, List[Any]] = {}
         self._ytm_home_cache: Dict[str, List[Track]] = {"listen_again": [], "recently_played": []}
+        self._artist_req_seq: int = 0
+        self._artist_top_songs: List[Track] = []
+        self._artist_collections: List[Playlist] = []
+        self._artist_collection_tracks: List[Track] = []
+        self._artist_active_collection_name: str = ""
+        self._artist_name_current: str = ""
+        self._artist_avatar_url: str = ""
+        self._pre_artist_page_idx: int = 0
 
         docs_dir = Path(__file__).resolve().parents[2] / "docs"
         self.sync_server = SyncCompanionServer(
@@ -311,6 +378,8 @@ class MainWindow(QMainWindow):
         self.card_artwork_loaded.connect(self._apply_card_artwork)
         self.home_data_loaded.connect(self._on_home_data_loaded)
         self.suggestions_loaded.connect(self._on_suggestions_loaded)
+        self.artist_page_loaded.connect(self._on_artist_page_loaded)
+        self.artist_collection_loaded.connect(self._on_artist_collection_loaded)
         self.remote_command_signal.connect(self._execute_remote_command)
         self.tunnel_url_signal.connect(self._on_tunnel_ready)
         self.status_toast_signal.connect(self._set_status)
@@ -361,7 +430,6 @@ class MainWindow(QMainWindow):
         self.nav_buttons: List[QPushButton] = []
         self._nav_icon_factories = [
             icon_home,
-            icon_search,
             icon_music_note,
             icon_disc,
             icon_queue,
@@ -370,12 +438,11 @@ class MainWindow(QMainWindow):
         ]
         nav_items = [
             ("  Home", 0),
-            ("  Discover && Search", 1),
-            ("  My Playlists", 2),
-            ("  Local Lossless (FLAC)", 3),
-            ("  Up Next & Queue", 4),
-            ("  Online Jam / Mirror", 5),
-            ("  Audio && DAC Settings", 6),
+            ("  My Playlists", 1),
+            ("  Local Lossless (FLAC)", 2),
+            ("  Up Next && Queue", 3),
+            ("  Online Jam / Mirror", 4),
+            ("  Audio && DAC Settings", 5),
         ]
         for label, idx in nav_items:
             btn = QPushButton(label)
@@ -409,12 +476,12 @@ class MainWindow(QMainWindow):
 
         self.stack = QStackedWidget()
         self.stack.addWidget(self._build_home_page())
-        self.stack.addWidget(self._build_search_page())
         self.stack.addWidget(self._build_playlists_page())
         self.stack.addWidget(self._build_local_page())
         self.stack.addWidget(self._build_queue_page())
         self.stack.addWidget(self._build_online_jam_page())
         self.stack.addWidget(self._build_audio_settings_page())
+        self.stack.addWidget(self._build_artist_page())
 
         body.addWidget(nav)
         body.addWidget(self.stack, 1)
@@ -589,9 +656,41 @@ class MainWindow(QMainWindow):
     def _build_home_page(self) -> QWidget:
         page = QWidget()
         outer = QVBoxLayout(page)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(0)
+        outer.setContentsMargins(32, 22, 32, 14)
+        outer.setSpacing(14)
 
+        # Persistent Top Search Bar (with live autocomplete)
+        search_bar = QHBoxLayout()
+        search_bar.setSpacing(12)
+        self.search_input = QLineEdit()
+        self.search_input.setPlaceholderText("Search songs, artists, or albums on YouTube Music...")
+        self.search_input.returnPressed.connect(self._do_search)
+        self.search_input.textChanged.connect(self._on_search_text_changed)
+
+        self._suggest_model = QStringListModel(self)
+        self._completer = QCompleter(self._suggest_model, self)
+        self._completer.setCaseSensitivity(Qt.CaseInsensitive)
+        self._completer.setCompletionMode(QCompleter.UnfilteredPopupCompletion)
+        self._completer.setMaxVisibleItems(8)
+        popup = QListView()
+        popup.setObjectName("SuggestPopup")
+        popup.setUniformItemSizes(True)
+        self._completer.setPopup(popup)
+        self._completer.activated.connect(self._on_suggestion_selected)
+        self.search_input.setCompleter(self._completer)
+
+        search_btn = QPushButton("Search")
+        search_btn.setObjectName("PrimaryBtn")
+        search_btn.setCursor(Qt.PointingHandCursor)
+        search_btn.clicked.connect(self._do_search)
+        search_bar.addWidget(self.search_input, 1)
+        search_bar.addWidget(search_btn)
+        outer.addLayout(search_bar)
+
+        # Inner stack: 0 = Home Grids (Listen Again & Recently Played), 1 = Search Results
+        self.home_inner_stack = QStackedWidget()
+
+        # --- Subpage 0: Home Grids ---
         scroll = QScrollArea()
         scroll.setObjectName("HomeScroll")
         scroll.setWidgetResizable(True)
@@ -599,8 +698,8 @@ class MainWindow(QMainWindow):
 
         content = QWidget()
         lay = QVBoxLayout(content)
-        lay.setContentsMargins(32, 26, 32, 28)
-        lay.setSpacing(18)
+        lay.setContentsMargins(0, 8, 8, 16)
+        lay.setSpacing(16)
 
         hour = time.localtime().tm_hour
         greeting = (
@@ -612,7 +711,7 @@ class MainWindow(QMainWindow):
         header_col.setSpacing(4)
         h = QLabel(greeting)
         h.setObjectName("Heading")
-        sub = QLabel("Jump back into your usually played and recently played songs")
+        sub = QLabel("Click any track to play, or click an artist name to open their Artist Page")
         sub.setObjectName("Muted")
         header_col.addWidget(h)
         header_col.addWidget(sub)
@@ -645,57 +744,167 @@ class MainWindow(QMainWindow):
 
         lay.addStretch(1)
         scroll.setWidget(content)
-        outer.addWidget(scroll)
-        return page
+        self.home_inner_stack.addWidget(scroll)
 
-    def _build_search_page(self) -> QWidget:
-        page = QWidget()
-        lay = QVBoxLayout(page)
-        lay.setContentsMargins(32, 28, 32, 20)
-        lay.setSpacing(16)
+        # --- Subpage 1: Search Results ---
+        results_wrap = QWidget()
+        r_lay = QVBoxLayout(results_wrap)
+        r_lay.setContentsMargins(0, 6, 0, 0)
+        r_lay.setSpacing(12)
 
-        title = QLabel("What would you like to listen to?")
-        title.setObjectName("Heading")
-        sub = QLabel(
-            "Stream highest bitrate from YouTube Music, play local lossless, "
-            "or click 'Play Next' to queue any song outside your current playlist"
-        )
-        sub.setObjectName("Muted")
-        lay.addWidget(title)
-        lay.addWidget(sub)
-
-        bar = QHBoxLayout()
-        bar.setSpacing(12)
-        self.search_input = QLineEdit()
-        self.search_input.setPlaceholderText("Search songs, artists, or albums on YouTube Music...")
-        self.search_input.returnPressed.connect(self._do_search)
-        self.search_input.textChanged.connect(self._on_search_text_changed)
-
-        self._suggest_model = QStringListModel(self)
-        self._completer = QCompleter(self._suggest_model, self)
-        self._completer.setCaseSensitivity(Qt.CaseInsensitive)
-        self._completer.setCompletionMode(QCompleter.UnfilteredPopupCompletion)
-        self._completer.setMaxVisibleItems(8)
-        popup = QListView()
-        popup.setObjectName("SuggestPopup")
-        popup.setUniformItemSizes(True)
-        self._completer.setPopup(popup)
-        self._completer.activated.connect(self._on_suggestion_selected)
-        self.search_input.setCompleter(self._completer)
-
-        search_btn = QPushButton("Search")
-        search_btn.setObjectName("PrimaryBtn")
-        search_btn.setCursor(Qt.PointingHandCursor)
-        search_btn.clicked.connect(self._do_search)
-        bar.addWidget(self.search_input, 1)
-        bar.addWidget(search_btn)
-        lay.addLayout(bar)
+        res_top = QHBoxLayout()
+        res_top.setSpacing(12)
+        back_home_btn = QPushButton("← Back to Home")
+        back_home_btn.setCursor(Qt.PointingHandCursor)
+        back_home_btn.clicked.connect(self._show_home_grids)
+        self.search_results_heading = QLabel("Search Results")
+        self.search_results_heading.setObjectName("HomeSectionTitle")
+        res_top.addWidget(back_home_btn)
+        res_top.addWidget(self.search_results_heading, 1)
+        r_lay.addLayout(res_top)
 
         self.track_list = QListWidget()
         self.track_list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.track_list.customContextMenuRequested.connect(self._on_search_context_menu)
         self.track_list.itemDoubleClicked.connect(self._on_track_double_click)
-        lay.addWidget(self.track_list, 1)
+        r_lay.addWidget(self.track_list, 1)
+        self.home_inner_stack.addWidget(results_wrap)
+
+        outer.addWidget(self.home_inner_stack, 1)
+        return page
+
+    def _build_artist_page(self) -> QWidget:
+        page = QWidget()
+        outer = QVBoxLayout(page)
+        outer.setContentsMargins(32, 22, 32, 16)
+        outer.setSpacing(16)
+
+        top_bar = QHBoxLayout()
+        top_bar.setSpacing(12)
+        self.artist_back_btn = QPushButton("← Back")
+        self.artist_back_btn.setCursor(Qt.PointingHandCursor)
+        self.artist_back_btn.clicked.connect(self._on_artist_back)
+        top_bar.addWidget(self.artist_back_btn)
+        top_bar.addStretch(1)
+        outer.addLayout(top_bar)
+
+        # Artist Header Card
+        banner = QFrame()
+        banner.setObjectName("Card")
+        b_lay = QHBoxLayout(banner)
+        b_lay.setContentsMargins(22, 18, 22, 18)
+        b_lay.setSpacing(20)
+
+        self.artist_avatar = QLabel("♪")
+        self.artist_avatar.setObjectName("ArtistAvatar")
+        self.artist_avatar.setFixedSize(112, 112)
+        self.artist_avatar.setAlignment(Qt.AlignCenter)
+
+        info_col = QVBoxLayout()
+        info_col.setSpacing(6)
+        self.artist_title_lbl = QLabel("Artist")
+        self.artist_title_lbl.setObjectName("Heading")
+        self.artist_sub_lbl = QLabel("Loading artist profile...")
+        self.artist_sub_lbl.setObjectName("Muted")
+        self.artist_sub_lbl.setWordWrap(True)
+
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(10)
+        self.artist_play_top_btn = QPushButton("Play Top Songs")
+        self.artist_play_top_btn.setObjectName("PrimaryBtn")
+        self.artist_play_top_btn.setCursor(Qt.PointingHandCursor)
+        self.artist_play_top_btn.clicked.connect(self._play_artist_top_songs)
+
+        self.artist_shuffle_btn = QPushButton("  Shuffle Artist")
+        self.artist_shuffle_btn.setIconSize(QSize(15, 15))
+        self.artist_shuffle_btn.setCursor(Qt.PointingHandCursor)
+        self.artist_shuffle_btn.clicked.connect(self._shuffle_artist_top_songs)
+
+        btn_row.addWidget(self.artist_play_top_btn)
+        btn_row.addWidget(self.artist_shuffle_btn)
+        btn_row.addStretch(1)
+
+        info_col.addWidget(self.artist_title_lbl)
+        info_col.addWidget(self.artist_sub_lbl)
+        info_col.addLayout(btn_row)
+
+        b_lay.addWidget(self.artist_avatar, 0, Qt.AlignVCenter)
+        b_lay.addLayout(info_col, 1)
+        outer.addWidget(banner)
+
+        # Inner stack: 0 = Overview (Top Songs + Albums/Singles/Playlists), 1 = Opened Collection Tracks
+        self.artist_inner_stack = QStackedWidget()
+
+        # --- Subpage 0: Artist Overview ---
+        scroll = QScrollArea()
+        scroll.setObjectName("HomeScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+
+        ov = QWidget()
+        ov_lay = QVBoxLayout(ov)
+        ov_lay.setContentsMargins(0, 4, 8, 16)
+        ov_lay.setSpacing(14)
+
+        top_songs_lbl = QLabel("Top songs")
+        top_songs_lbl.setObjectName("HomeSectionTitle")
+        ov_lay.addWidget(top_songs_lbl)
+
+        self.artist_top_songs_list = QListWidget()
+        self.artist_top_songs_list.setMinimumHeight(260)
+        self.artist_top_songs_list.setMaximumHeight(340)
+        self.artist_top_songs_list.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.artist_top_songs_list.customContextMenuRequested.connect(self._on_artist_songs_context_menu)
+        self.artist_top_songs_list.itemDoubleClicked.connect(self._on_artist_top_song_double_click)
+        ov_lay.addWidget(self.artist_top_songs_list)
+
+        self.artist_collections_lbl = QLabel("Albums, Singles & Playlists")
+        self.artist_collections_lbl.setObjectName("HomeSectionTitle")
+        ov_lay.addWidget(self.artist_collections_lbl)
+
+        self.artist_collections_grid = QGridLayout()
+        self.artist_collections_grid.setSpacing(14)
+        self.artist_collections_grid.setAlignment(Qt.AlignLeft | Qt.AlignTop)
+        ov_lay.addLayout(self.artist_collections_grid)
+
+        ov_lay.addStretch(1)
+        scroll.setWidget(ov)
+        self.artist_inner_stack.addWidget(scroll)
+
+        # --- Subpage 1: Opened Album / Playlist ---
+        col_wrap = QWidget()
+        c_lay = QVBoxLayout(col_wrap)
+        c_lay.setContentsMargins(0, 4, 0, 0)
+        c_lay.setSpacing(12)
+
+        col_top = QHBoxLayout()
+        col_top.setSpacing(10)
+        self.col_title_lbl = QLabel("Album / Playlist")
+        self.col_title_lbl.setObjectName("HomeSectionTitle")
+        col_play_btn = QPushButton("Play All")
+        col_play_btn.setObjectName("PrimaryBtn")
+        col_play_btn.setCursor(Qt.PointingHandCursor)
+        col_play_btn.clicked.connect(self._play_artist_collection)
+        col_shuf_btn = QPushButton("Shuffle")
+        col_shuf_btn.setCursor(Qt.PointingHandCursor)
+        col_shuf_btn.clicked.connect(self._shuffle_artist_collection)
+        col_top.addWidget(self.col_title_lbl, 1)
+        col_top.addWidget(col_shuf_btn)
+        col_top.addWidget(col_play_btn)
+        c_lay.addLayout(col_top)
+
+        self.artist_collection_tracks_list = QListWidget()
+        self.artist_collection_tracks_list.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.artist_collection_tracks_list.customContextMenuRequested.connect(
+            self._on_artist_collection_context_menu
+        )
+        self.artist_collection_tracks_list.itemDoubleClicked.connect(
+            self._on_artist_collection_track_double_click
+        )
+        c_lay.addWidget(self.artist_collection_tracks_list, 1)
+        self.artist_inner_stack.addWidget(col_wrap)
+
+        outer.addWidget(self.artist_inner_stack, 1)
         return page
 
     def _build_playlists_page(self) -> QWidget:
@@ -1001,6 +1210,7 @@ class MainWindow(QMainWindow):
         self._update_queue_button()
         self.shuffle_play_btn.setIcon(icon_shuffle(15, pal["fg"]))
         self.local_shuffle_btn.setIcon(icon_shuffle(15, pal["fg"]))
+        self.artist_shuffle_btn.setIcon(icon_shuffle(15, pal["fg"]))
 
     def _update_play_icon(self, playing: bool, force: bool = False) -> None:
         if not force and self._last_is_playing_icon is playing:
@@ -1037,7 +1247,7 @@ class MainWindow(QMainWindow):
     def _update_queue_button(self) -> None:
         pal = self._icon_palette()
         count = len(self.qm.up_next)
-        on_queue_page = self.stack.currentIndex() == 4
+        on_queue_page = self.stack.currentIndex() == 3
         active = on_queue_page or count > 0
         self.queue_btn.setProperty("active", active)
         self.queue_btn.style().unpolish(self.queue_btn)
@@ -1047,22 +1257,24 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------------ Actions
     def _switch_page(self, idx: int) -> None:
-        if idx != 4:
+        if idx not in (3, 6):
             self._pre_queue_page_idx = idx
         self.stack.setCurrentIndex(idx)
         for i, btn in enumerate(self.nav_buttons):
             btn.setProperty("active", i == idx)
             btn.style().unpolish(btn)
             btn.style().polish(btn)
-        if idx == 4:
+        if idx == 0 and self.home_inner_stack.currentIndex() != 0:
+            self._show_home_grids()
+        if idx == 3:
             self._refresh_queue_view()
         self._refresh_all_icons()
 
     def _toggle_queue_page(self) -> None:
-        if self.stack.currentIndex() == 4:
+        if self.stack.currentIndex() == 3:
             self._switch_page(self._pre_queue_page_idx)
         else:
-            self._switch_page(4)
+            self._switch_page(3)
 
     def _apply_theme(self) -> None:
         is_dark = self.config.settings.theme_mode != "light"
@@ -1256,11 +1468,19 @@ class MainWindow(QMainWindow):
         if self._suppress_suggest:
             return
         q = text.strip()
+        if not q:
+            self._suggest_timer.stop()
+            self._suggest_model.setStringList([])
+            self._show_home_grids()
+            return
         if len(q) < 2:
             self._suggest_timer.stop()
             self._suggest_model.setStringList([])
             return
         self._suggest_timer.start()
+
+    def _show_home_grids(self) -> None:
+        self.home_inner_stack.setCurrentIndex(0)
 
     def _fetch_search_suggestions(self) -> None:
         q = self.search_input.text().strip()
@@ -1292,10 +1512,13 @@ class MainWindow(QMainWindow):
     def _do_search(self) -> None:
         q = self.search_input.text().strip()
         if not q:
+            self._show_home_grids()
             return
         self._suggest_timer.stop()
         if self._completer.popup() and self._completer.popup().isVisible():
             self._completer.popup().hide()
+        self.search_results_heading.setText(f"Results for \"{q}\"")
+        self.home_inner_stack.setCurrentIndex(1)
         self._set_status(f"Searching YouTube Music for '{q}'...")
 
         def _worker():
@@ -1350,6 +1573,7 @@ class MainWindow(QMainWindow):
             card = TrackCardWidget(
                 track=track,
                 on_play=self.play_search_track_with_radio,
+                on_open_artist=self.open_artist_page,
                 on_play_next=self.queue_play_next,
                 on_add_up_next=self.queue_add_to_up_next,
             )
@@ -1358,16 +1582,19 @@ class MainWindow(QMainWindow):
 
             url = track.artwork_url
             if url:
-                cached = self._artwork_cache.get(url)
-                if cached:
-                    card.set_artwork_bytes(cached)
-                else:
-                    self._cards_by_art_url.setdefault(url, []).append(card)
-                    if url not in self._artwork_in_flight:
-                        self._artwork_in_flight.add(url)
-                        threading.Thread(
-                            target=self._fetch_card_artwork, args=(url,), daemon=True
-                        ).start()
+                self._request_card_artwork(url, card)
+
+    def _request_card_artwork(self, url: str, target: Any) -> None:
+        cached = self._artwork_cache.get(url)
+        if cached:
+            target.set_artwork_bytes(cached)
+        else:
+            self._cards_by_art_url.setdefault(url, []).append(target)
+            if url not in self._artwork_in_flight:
+                self._artwork_in_flight.add(url)
+                threading.Thread(
+                    target=self._fetch_card_artwork, args=(url,), daemon=True
+                ).start()
 
     def _render_home_grids(self) -> None:
         self._cards_by_art_url.clear()
@@ -1416,6 +1643,176 @@ class MainWindow(QMainWindow):
                 card.set_artwork_bytes(data)
             except RuntimeError:
                 pass
+        if url == self._artist_avatar_url:
+            pix = QPixmap()
+            if pix.loadFromData(data):
+                self.artist_avatar.setPixmap(_rounded_pixmap(pix, size=112, radius=56))
+
+    # ------------------------------------------------------------------ Artist Page
+    def open_artist_page(self, artist_name: str, artist_id: str = "") -> None:
+        clean_name = (artist_name or "").strip()
+        if not clean_name:
+            return
+        if self.stack.currentIndex() != 6:
+            self._pre_artist_page_idx = self.stack.currentIndex()
+
+        self._artist_req_seq += 1
+        seq = self._artist_req_seq
+        self._artist_name_current = clean_name
+        self._artist_top_songs = []
+        self._artist_collections = []
+        self._artist_avatar_url = ""
+
+        self.artist_title_lbl.setText(clean_name)
+        self.artist_sub_lbl.setText("Loading top songs, albums & playlists...")
+        self.artist_avatar.setPixmap(QPixmap())
+        self.artist_avatar.setText(clean_name[0].upper())
+        self.artist_top_songs_list.clear()
+        self._clear_grid(self.artist_collections_grid)
+        self.artist_inner_stack.setCurrentIndex(0)
+        self.artist_back_btn.setText("← Back")
+        self._switch_page(6)
+        self._set_status(f"Loading artist page: {clean_name}...")
+
+        def _worker():
+            data = self.ytm.get_artist_page(clean_name, artist_id)
+            self.artist_page_loaded.emit(seq, data)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _on_artist_page_loaded(self, seq: int, data: Dict[str, Any]) -> None:
+        if seq != self._artist_req_seq:
+            return
+        name = data.get("name") or self._artist_name_current
+        self._artist_name_current = name
+        self.artist_title_lbl.setText(name)
+
+        subs = data.get("subscribers") or ""
+        desc = data.get("description") or ""
+        if len(desc) > 220:
+            desc = desc[:217].rstrip() + "…"
+        summary = "  •  ".join(p for p in (subs, desc) if p) or "YouTube Music Artist"
+        self.artist_sub_lbl.setText(summary)
+
+        art_url = data.get("artwork_url") or ""
+        self._artist_avatar_url = art_url
+        if art_url:
+            cached = self._artwork_cache.get(art_url)
+            if cached:
+                pix = QPixmap()
+                if pix.loadFromData(cached):
+                    self.artist_avatar.setPixmap(_rounded_pixmap(pix, size=112, radius=56))
+            elif art_url not in self._artwork_in_flight:
+                self._artwork_in_flight.add(art_url)
+                threading.Thread(
+                    target=self._fetch_card_artwork, args=(art_url,), daemon=True
+                ).start()
+
+        self._artist_top_songs = list(data.get("top_songs") or [])
+        self._populate_track_list(
+            self.artist_top_songs_list,
+            self._artist_top_songs,
+            lambda t: t.display_artist_album,
+        )
+
+        self._artist_collections = list(data.get("collections") or [])
+        self._clear_grid(self.artist_collections_grid)
+        if not self._artist_collections:
+            empty = QLabel("No albums or playlists found for this artist.")
+            empty.setObjectName("Muted")
+            self.artist_collections_grid.addWidget(empty, 0, 0)
+        else:
+            cols = 5
+            for idx, col in enumerate(self._artist_collections):
+                card = CollectionCardWidget(col, on_open=self._open_artist_collection)
+                r, c = divmod(idx, cols)
+                self.artist_collections_grid.addWidget(card, r, c)
+                if col.artwork_url:
+                    self._request_card_artwork(col.artwork_url, card)
+
+        self._set_status(
+            f"{name}: {len(self._artist_top_songs)} top songs, {len(self._artist_collections)} albums & playlists"
+        )
+
+    def _open_artist_collection(self, collection: Playlist) -> None:
+        seq = self._artist_req_seq
+        self._artist_active_collection_name = collection.name
+        self._artist_collection_tracks = []
+        self.col_title_lbl.setText(f"{collection.name}  ({collection.description})")
+        self.artist_collection_tracks_list.clear()
+        self.artist_back_btn.setText(f"← Back to {self._artist_name_current}")
+        self.artist_inner_stack.setCurrentIndex(1)
+        self._set_status(f"Loading {collection.name}...")
+
+        def _worker():
+            tracks = self.ytm.get_collection_tracks(collection)
+            self.artist_collection_loaded.emit(seq, collection, tracks)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _on_artist_collection_loaded(self, seq: int, collection: Playlist, tracks: List[Track]) -> None:
+        if seq != self._artist_req_seq:
+            return
+        self._artist_collection_tracks = list(tracks)
+        self._populate_track_list(
+            self.artist_collection_tracks_list,
+            self._artist_collection_tracks,
+            lambda t: t.display_artist_album,
+        )
+        self._set_status(f"{collection.name}: {len(tracks)} tracks")
+
+    def _on_artist_back(self) -> None:
+        if self.artist_inner_stack.currentIndex() == 1:
+            self.artist_inner_stack.setCurrentIndex(0)
+            self.artist_back_btn.setText("← Back")
+        else:
+            self._switch_page(self._pre_artist_page_idx)
+
+    def _play_artist_top_songs(self) -> None:
+        if self._artist_top_songs:
+            self._active_playlist_name = f"{self._artist_name_current} — Top Songs"
+            self.play_queue(self._artist_top_songs, 0)
+
+    def _shuffle_artist_top_songs(self) -> None:
+        if self._artist_top_songs:
+            track = self.qm.shuffle_play(self._artist_top_songs)
+            self.qm.queue_source_label = f"{self._artist_name_current} — Top Songs"
+            self._update_shuffle_repeat_ui()
+            if track:
+                self._play_track(track)
+
+    def _on_artist_top_song_double_click(self, _item) -> None:
+        idx = self.artist_top_songs_list.currentRow()
+        if 0 <= idx < len(self._artist_top_songs):
+            self._active_playlist_name = f"{self._artist_name_current} — Top Songs"
+            self.play_queue(self._artist_top_songs, idx)
+
+    def _play_artist_collection(self) -> None:
+        if self._artist_collection_tracks:
+            self._active_playlist_name = self._artist_active_collection_name
+            self.play_queue(self._artist_collection_tracks, 0)
+
+    def _shuffle_artist_collection(self) -> None:
+        if self._artist_collection_tracks:
+            track = self.qm.shuffle_play(self._artist_collection_tracks)
+            self.qm.queue_source_label = self._artist_active_collection_name or "Album"
+            self._update_shuffle_repeat_ui()
+            if track:
+                self._play_track(track)
+
+    def _on_artist_collection_track_double_click(self, _item) -> None:
+        idx = self.artist_collection_tracks_list.currentRow()
+        if 0 <= idx < len(self._artist_collection_tracks):
+            self._active_playlist_name = self._artist_active_collection_name
+            self.play_queue(self._artist_collection_tracks, idx)
+
+    def _on_artist_songs_context_menu(self, pos: QPoint) -> None:
+        self._show_track_context_menu(self.artist_top_songs_list, self._artist_top_songs, pos)
+
+    def _on_artist_collection_context_menu(self, pos: QPoint) -> None:
+        self._show_track_context_menu(
+            self.artist_collection_tracks_list, self._artist_collection_tracks, pos
+        )
 
     def _render_search_tracks(self, tracks: List[Track]) -> None:
         self.search_tracks = list(tracks)
@@ -1447,6 +1844,7 @@ class MainWindow(QMainWindow):
 
         menu = QMenu(self)
         act_play = QAction("Play Now (Start Radio Mix)" if start_radio else "Play Now", self)
+        act_artist = QAction(f"Go to Artist: {track.artist}", self)
         act_next = QAction("Play Next (Outside Playlist)", self)
         act_append = QAction("Add to End of Up Next", self)
 
@@ -1454,10 +1852,12 @@ class MainWindow(QMainWindow):
             act_play.triggered.connect(lambda: self.play_search_track_with_radio(track))
         else:
             act_play.triggered.connect(lambda: self.play_queue(tracks, idx))
+        act_artist.triggered.connect(lambda: self.open_artist_page(track.artist, track.artist_id))
         act_next.triggered.connect(lambda: self.queue_play_next(track))
         act_append.triggered.connect(lambda: self.queue_add_to_up_next(track))
 
         menu.addAction(act_play)
+        menu.addAction(act_artist)
         menu.addSeparator()
         menu.addAction(act_next)
         menu.addAction(act_append)

@@ -359,6 +359,130 @@ class YouTubeMusicService:
 
         return {"listen_again": listen_again, "recently_played": recently_played}
 
+    def get_artist_page(self, artist_name: str, artist_id: str = "") -> Dict:
+        """Fetch an artist's profile, top songs, albums, singles, and playlists from YouTube Music."""
+        result = {
+            "name": artist_name,
+            "artist_id": artist_id,
+            "description": "",
+            "subscribers": "",
+            "artwork_url": "",
+            "top_songs": [],
+            "collections": [],
+        }
+        if not self._ytm:
+            return result
+
+        browse_id = (artist_id or "").strip()
+        if not browse_id and artist_name:
+            # Take primary artist name if comma-separated
+            primary = artist_name.split(",")[0].strip()
+            try:
+                hits = self._ytm.search(primary, filter="artists", limit=3) or []
+                for h in hits:
+                    bid = h.get("browseId")
+                    if bid:
+                        browse_id = bid
+                        break
+            except Exception:
+                pass
+
+        if not browse_id:
+            return result
+
+        result["artist_id"] = browse_id
+        try:
+            data = self._ytm.get_artist(browse_id) or {}
+        except Exception as exc:
+            self.last_error = f"Artist load error: {exc}"
+            return result
+
+        result["name"] = data.get("name") or artist_name
+        result["description"] = (data.get("description") or "").strip()
+        result["subscribers"] = str(data.get("subscribers") or "").strip()
+        thumbs = data.get("thumbnails") or []
+        if thumbs:
+            result["artwork_url"] = thumbs[-1].get("url", "")
+
+        # Top Songs
+        top_songs: List[Track] = []
+        songs_sec = data.get("songs") or {}
+        songs_browse_id = songs_sec.get("browseId")
+        if songs_browse_id:
+            try:
+                pl_data = self._ytm.get_playlist(songs_browse_id, limit=25) or {}
+                for item in pl_data.get("tracks") or []:
+                    t = self._parse_ytm_track(item)
+                    if t:
+                        if not t.artist_id:
+                            t.artist_id = browse_id
+                        top_songs.append(t)
+            except Exception:
+                pass
+        if not top_songs:
+            for item in songs_sec.get("results") or []:
+                t = self._parse_ytm_track(item)
+                if t:
+                    if not t.artist_id:
+                        t.artist_id = browse_id
+                    top_songs.append(t)
+        result["top_songs"] = top_songs
+
+        # Albums, Singles & Featured Playlists
+        collections: List[Playlist] = []
+        seen_cids: set[str] = set()
+        for key, kind_label, src_type in (
+            ("albums", "Album", "ytm_album"),
+            ("singles", "Single / EP", "ytm_album"),
+            ("playlists", "Playlist", "ytm"),
+        ):
+            sec = data.get(key) or {}
+            for item in sec.get("results") or []:
+                cid = item.get("browseId") or item.get("playlistId") or ""
+                if not cid or cid in seen_cids:
+                    continue
+                seen_cids.add(cid)
+                cthumbs = item.get("thumbnails") or []
+                cart = cthumbs[-1].get("url", "") if cthumbs else ""
+                year = str(item.get("year") or "").strip()
+                desc = f"{kind_label} • {year}" if year else kind_label
+                collections.append(
+                    Playlist(
+                        id=cid,
+                        name=item.get("title") or "Untitled",
+                        source=src_type,
+                        description=desc,
+                        artwork_url=cart,
+                    )
+                )
+        result["collections"] = collections
+        return result
+
+    def get_collection_tracks(self, collection: Playlist) -> List[Track]:
+        """Load tracks for an artist's album, single, or playlist."""
+        if not self._ytm or not collection.id:
+            return []
+        if collection.source == "ytm_album":
+            try:
+                data = self._ytm.get_album(collection.id) or {}
+                album_title = data.get("title") or collection.name
+                thumbs = data.get("thumbnails") or []
+                album_art = thumbs[-1].get("url", "") if thumbs else collection.artwork_url
+                tracks: List[Track] = []
+                for item in data.get("tracks") or []:
+                    t = self._parse_ytm_track(item)
+                    if t:
+                        if not t.album:
+                            t.album = album_title
+                        if not t.artwork_url:
+                            t.artwork_url = album_art
+                        tracks.append(t)
+                return tracks
+            except Exception as exc:
+                self.last_error = f"Album load error: {exc}"
+                return []
+        return self.get_playlist_tracks(collection.id)
+
     def find_best_match(self, title: str, artist: str) -> Optional[Track]:
         query = f"{artist} - {title}"
         hits = self.search_tracks(query, limit=3)
@@ -555,7 +679,13 @@ class YouTubeMusicService:
         vid = item.get("videoId")
         if not vid:
             return None
-        artists = ", ".join(a.get("name", "") for a in (item.get("artists") or []) if a.get("name"))
+        raw_artists = item.get("artists") or []
+        artists = ", ".join(a.get("name", "") for a in raw_artists if a.get("name"))
+        artist_id = ""
+        for a in raw_artists:
+            if isinstance(a, dict) and a.get("id"):
+                artist_id = str(a["id"])
+                break
         album_obj = item.get("album") or {}
         album = album_obj.get("name", "") if isinstance(album_obj, dict) else str(album_obj)
         thumbs = item.get("thumbnails") or item.get("thumbnail") or []
@@ -567,6 +697,7 @@ class YouTubeMusicService:
             id=f"ytm:{vid}",
             title=item.get("title", "Unknown Track"),
             artist=artists or "Unknown Artist",
+            artist_id=artist_id,
             album=album,
             duration_sec=dur,
             source="ytm",

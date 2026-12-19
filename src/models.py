@@ -10,6 +10,7 @@ class Track:
     id: str
     title: str
     artist: str
+    artist_id: str = ""
     album: str = ""
     duration_sec: float = 0.0
     source: str = "ytm"  # "ytm" | "spotify" | "local"
